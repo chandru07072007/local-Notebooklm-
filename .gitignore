@@ -1,0 +1,30 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+build/
+dist/
+
+# Pytest / Environment
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+env/
+venv/
+
+# Local databases and audio
+*.db
+*.sqlite
+*.sqlite3
+*.mp3
+*.wav
+
+# Auth & Secrets
+google_session.json
+.env
+
+# OS metadata
+.DS_Store
+Thumbs.db
