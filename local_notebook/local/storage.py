@@ -5,7 +5,8 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
+import numpy as np
 from local_notebook.config import DB_PATH
 from local_notebook.models import Notebook, Source, Chunk, Podcast, PodcastTurn
 
@@ -20,6 +21,7 @@ class LocalStorage:
     def _get_connection(self):
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
         try:
             yield conn
         finally:
@@ -75,6 +77,22 @@ class LocalStorage:
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (notebook_id) REFERENCES notebooks (id) ON DELETE CASCADE
                 )
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS chunk_embeddings (
+                    chunk_id TEXT PRIMARY KEY,
+                    notebook_id TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    dim INTEGER NOT NULL,
+                    vector_blob BLOB NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (chunk_id) REFERENCES chunks (id) ON DELETE CASCADE,
+                    FOREIGN KEY (notebook_id) REFERENCES notebooks (id) ON DELETE CASCADE
+                )
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_chunk_embeddings_nb_model
+                ON chunk_embeddings (notebook_id, model)
             """)
             conn.commit()
 
@@ -210,6 +228,42 @@ class LocalStorage:
                 )
                 for row in rows
             ]
+
+    # Embedding persistence
+    def save_embeddings(self, entries: List[Tuple[str, str, str, np.ndarray]]) -> None:
+        """Persists (chunk_id, notebook_id, model, vector) embeddings as float32 blobs."""
+        if not entries:
+            return
+        now = datetime.utcnow().isoformat()
+        rows = []
+        for chunk_id, notebook_id, model, vector in entries:
+            vec = np.asarray(vector, dtype=np.float32).ravel()
+            rows.append((chunk_id, notebook_id, model, int(vec.shape[0]), vec.tobytes(), now))
+
+        with self._get_connection() as conn:
+            conn.executemany(
+                """INSERT OR REPLACE INTO chunk_embeddings
+                   (chunk_id, notebook_id, model, dim, vector_blob, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                rows,
+            )
+            conn.commit()
+
+    def get_embeddings_for_notebook(self, notebook_id: str, model: str) -> Dict[str, np.ndarray]:
+        """Loads persisted float32 embeddings for a notebook filtered by embedding model."""
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                """SELECT chunk_id, dim, vector_blob FROM chunk_embeddings
+                   WHERE notebook_id = ? AND model = ?""",
+                (notebook_id, model),
+            ).fetchall()
+
+        vectors: Dict[str, np.ndarray] = {}
+        for row in rows:
+            vec = np.frombuffer(row["vector_blob"], dtype=np.float32)
+            if vec.shape[0] == row["dim"]:
+                vectors[row["chunk_id"]] = vec.astype(float, copy=False)
+        return vectors
 
     # Podcast storage
     def save_podcast(self, podcast: Podcast):

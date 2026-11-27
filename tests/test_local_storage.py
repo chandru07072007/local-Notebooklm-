@@ -1,5 +1,6 @@
 import tempfile
 from pathlib import Path
+import numpy as np
 from local_notebook.local.storage import LocalStorage
 from local_notebook.models import Chunk, Podcast, PodcastTurn
 
@@ -75,3 +76,37 @@ def test_storage_crud():
         # Delete notebook
         assert storage.delete_notebook(nb.id) is True
         assert storage.get_notebook(nb.id) is None
+
+
+def test_embedding_persistence_and_cascade_delete():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "embed_test.db"
+        storage = LocalStorage(db_path)
+
+        nb = storage.create_notebook("Embeddings NB")
+        src = storage.add_source(nb.id, "Doc", "markdown", "Qubits use superposition.")
+        chunk = Chunk(
+            id="chunk-1",
+            source_id=src.id,
+            notebook_id=nb.id,
+            chunk_index=0,
+            text="Qubits use superposition.",
+            start_char=0,
+            end_char=25,
+            page_number=1,
+        )
+        storage.save_chunks([chunk])
+
+        vec = np.array([0.25, 0.5, 0.75], dtype=np.float32)
+        storage.save_embeddings([(chunk.id, nb.id, "nomic-embed-text", vec)])
+
+        loaded = storage.get_embeddings_for_notebook(nb.id, "nomic-embed-text")
+        assert chunk.id in loaded
+        assert np.allclose(loaded[chunk.id], vec, atol=1e-6)
+        assert storage.get_embeddings_for_notebook(nb.id, "different-model") == {}
+
+        # Deleting notebook must cascade to sources, chunks, and chunk_embeddings
+        assert storage.delete_notebook(nb.id) is True
+        assert storage.list_sources(nb.id) == []
+        assert storage.get_chunks_for_notebook(nb.id) == []
+        assert storage.get_embeddings_for_notebook(nb.id, "nomic-embed-text") == {}

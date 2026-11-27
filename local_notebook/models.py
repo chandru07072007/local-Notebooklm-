@@ -51,6 +51,12 @@ class Answer(BaseModel):
     notebook_id: str
 
 
+class ChatTurn(BaseModel):
+    """Single message in a multi-turn notebook conversation."""
+    role: Literal["user", "assistant"]
+    content: str
+
+
 class PodcastTurn(BaseModel):
     speaker: Literal["Host 1", "Host 2"]
     text: str

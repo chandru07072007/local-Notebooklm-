@@ -11,6 +11,12 @@ from local_notebook.models import Chunk
 
 
 class HTMLTextExtractor(HTMLParser):
+    _BLOCK_TAGS = frozenset({
+        "p", "div", "section", "article", "blockquote",
+        "li", "br", "h1", "h2", "h3", "h4", "h5", "h6",
+    })
+    _IGNORE_TAGS = frozenset({"script", "style", "noscript", "header", "footer", "nav"})
+
     def __init__(self):
         super().__init__()
         self.reset()
@@ -18,21 +24,28 @@ class HTMLTextExtractor(HTMLParser):
         self._ignore = False
 
     def handle_starttag(self, tag, attrs):
-        if tag in ("script", "style", "noscript", "header", "footer", "nav"):
+        if tag in self._IGNORE_TAGS:
             self._ignore = True
+        elif not self._ignore and tag in self._BLOCK_TAGS:
+            self.fed.append("\n\n")
 
     def handle_endtag(self, tag):
-        if tag in ("script", "style", "noscript", "header", "footer", "nav"):
+        if tag in self._IGNORE_TAGS:
             self._ignore = False
+        elif not self._ignore and tag in self._BLOCK_TAGS:
+            self.fed.append("\n\n")
 
     def handle_data(self, d):
         if not self._ignore:
             self.fed.append(d)
 
     def get_text(self) -> str:
-        raw = " ".join(self.fed)
-        # Normalize whitespace
-        return re.sub(r"\s+", " ", raw).strip()
+        raw = "".join(self.fed)
+        paragraphs = [
+            re.sub(r"[ \t\r\f\v]+", " ", part).strip()
+            for part in re.split(r"\n{2,}", raw)
+        ]
+        return "\n\n".join(p for p in paragraphs if p)
 
 
 class DocumentParser:
@@ -80,6 +93,19 @@ class DocumentParser:
         return title, text, [(text, 1)]
 
     @staticmethod
+    def _overlap_tail(text: str, overlap: int) -> str:
+        """Returns up to `overlap` trailing characters aligned on a word boundary."""
+        if overlap <= 0 or not text:
+            return ""
+        if len(text) <= overlap:
+            return text
+        tail = text[-overlap:]
+        first_space = tail.find(" ")
+        if 0 < first_space < len(tail) - 1:
+            return tail[first_space + 1:].strip()
+        return tail.strip()
+
+    @staticmethod
     def chunk_document(
         source_id: str,
         notebook_id: str,
@@ -87,73 +113,65 @@ class DocumentParser:
         chunk_size: int = 600,
         chunk_overlap: int = 100
     ) -> List[Chunk]:
-        """Splits document content into chunks with character boundaries and page metadata."""
+        """Splits document content into chunks with character overlap and page metadata."""
         chunks: List[Chunk] = []
         chunk_index = 0
+        overlap = max(0, min(chunk_overlap, max(0, chunk_size - 1)))
+        step = max(1, chunk_size - overlap)
+
+        def emit_chunk(chunk_text: str, start_char: int, page_num: Optional[int]) -> int:
+            nonlocal chunk_index
+            end_char = start_char + len(chunk_text)
+            chunks.append(Chunk(
+                id=str(uuid.uuid4())[:8],
+                source_id=source_id,
+                notebook_id=notebook_id,
+                chunk_index=chunk_index,
+                text=chunk_text,
+                start_char=start_char,
+                end_char=end_char,
+                page_number=page_num,
+            ))
+            chunk_index += 1
+            return end_char
 
         for text, page_num in pages_or_sections:
             if not text.strip():
                 continue
 
-            # Split into paragraphs or sliding window
             paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
             current_chunk = ""
             current_start = 0
 
             for p in paragraphs:
-                if len(current_chunk) + len(p) + 1 <= chunk_size:
-                    if current_chunk:
-                        current_chunk += "\n\n" + p
-                    else:
-                        current_chunk = p
+                if len(current_chunk) + (2 if current_chunk else 0) + len(p) <= chunk_size:
+                    current_chunk = f"{current_chunk}\n\n{p}" if current_chunk else p
+                    continue
+
+                if current_chunk:
+                    last_end = emit_chunk(current_chunk, current_start, page_num)
+                    tail = DocumentParser._overlap_tail(current_chunk, overlap)
+                    if tail and len(p) <= chunk_size and len(tail) + 2 + len(p) <= chunk_size:
+                        current_chunk = f"{tail}\n\n{p}"
+                        current_start = max(0, last_end - len(tail))
+                        continue
+                    current_start = last_end
+                    current_chunk = ""
+
+                if len(p) > chunk_size:
+                    base_start = current_start
+                    last_slice_end = base_start
+                    for i in range(0, len(p), step):
+                        slice_text = p[i:i + chunk_size]
+                        last_slice_end = emit_chunk(slice_text, base_start + i, page_num)
+                        if i + chunk_size >= len(p):
+                            break
+                    current_start = last_slice_end
+                    current_chunk = ""
                 else:
-                    if current_chunk:
-                        chunk_id = str(uuid.uuid4())[:8]
-                        chunks.append(Chunk(
-                            id=chunk_id,
-                            source_id=source_id,
-                            notebook_id=notebook_id,
-                            chunk_index=chunk_index,
-                            text=current_chunk,
-                            start_char=current_start,
-                            end_char=current_start + len(current_chunk),
-                            page_number=page_num
-                        ))
-                        chunk_index += 1
-                        current_start += len(current_chunk)
-                    
-                    # If paragraph itself is longer than chunk_size, slice it
-                    if len(p) > chunk_size:
-                        for i in range(0, len(p), chunk_size - chunk_overlap):
-                            slice_text = p[i:i + chunk_size]
-                            chunk_id = str(uuid.uuid4())[:8]
-                            chunks.append(Chunk(
-                                id=chunk_id,
-                                source_id=source_id,
-                                notebook_id=notebook_id,
-                                chunk_index=chunk_index,
-                                text=slice_text,
-                                start_char=current_start + i,
-                                end_char=current_start + i + len(slice_text),
-                                page_number=page_num
-                            ))
-                            chunk_index += 1
-                        current_chunk = ""
-                    else:
-                        current_chunk = p
+                    current_chunk = p
 
             if current_chunk:
-                chunk_id = str(uuid.uuid4())[:8]
-                chunks.append(Chunk(
-                    id=chunk_id,
-                    source_id=source_id,
-                    notebook_id=notebook_id,
-                    chunk_index=chunk_index,
-                    text=current_chunk,
-                    start_char=current_start,
-                    end_char=current_start + len(current_chunk),
-                    page_number=page_num
-                ))
-                chunk_index += 1
+                emit_chunk(current_chunk, current_start, page_num)
 
         return chunks

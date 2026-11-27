@@ -1,6 +1,6 @@
 """Hybrid client unifying local and Google backends, with synchronization bridge."""
-from typing import List, Optional, Literal, Union, Dict, Any
-from local_notebook.models import Notebook, Source, Answer, Podcast
+from typing import List, Optional, Literal, Union, Dict, Any, Callable
+from local_notebook.models import Notebook, Source, Answer, ChatTurn, Podcast
 from local_notebook.local.engine import LocalEngine
 from local_notebook.google.client import GoogleNotebookLMClient
 from local_notebook.google.auth import GoogleAuthManager
@@ -43,15 +43,29 @@ class HybridClient:
             return self.google.delete_notebook(notebook_id)
         return self.local.delete_notebook(notebook_id)
 
-    def add_source(self, notebook_id: str, path_or_url: str, backend: Literal["local", "google"] = "local") -> Source:
+    def add_source(
+        self,
+        notebook_id: str,
+        path_or_url: str,
+        backend: Literal["local", "google"] = "local",
+        on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> Source:
         if backend == "google":
             raise NotImplementedError("Adding sources directly to Google via reverse API requires direct file upload RPC.")
-        return self.local.add_source(notebook_id, path_or_url)
+        return self.local.add_source(notebook_id, path_or_url, on_progress=on_progress)
 
-    def query(self, notebook_id: str, question: str, backend: Literal["local", "google"] = "local") -> Answer:
+    def query(
+        self,
+        notebook_id: str,
+        question: str,
+        backend: Literal["local", "google"] = "local",
+        top_k: int = 5,
+        history: Optional[List[ChatTurn]] = None,
+        on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> Answer:
         if backend == "google":
             return self.google.query(notebook_id, question)
-        return self.local.query(notebook_id, question)
+        return self.local.query(notebook_id, question, top_k=top_k, history=history, on_event=on_event)
 
     def generate_podcast(
         self,

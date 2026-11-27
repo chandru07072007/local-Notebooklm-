@@ -14,6 +14,8 @@ A complete Python library and interactive CLI tool that bridges a **100% local, 
 - **Multi-Source Ingestion**: Ingests PDFs (`pypdf`), Markdown, Plain Text, and Web URLs.
 - **Semantic Chunking & Vector Search**: Automatic document chunking with character offsets and page metadata; fast local vector retrieval using TF-IDF / cosine similarity and dense embeddings.
 - **Strict Grounded RAG with Citations**: Answers questions relying *solely* on notebook documents, providing exact inline citation tokens `[1]`, `[2]` linked to source quotes and page numbers.
+- **LlamaIndex-Compatible Retrieval**: Uses LlamaIndex node/query contracts around the local TF-IDF retriever, preserving offline operation and citation metadata while leaving room for embedding and vector-store upgrades.
+- **Local-Only AI Mode**: Uses Ollama with `qwen2.5:7b` by default on a 6 GB GPU, with no Gemini/OpenAI network fallback unless explicitly enabled.
 - **Dual-Host Audio Overview (Podcast Generator)**: Generates conversational, 2-host banter (Host 1: Analytical/Deep-diver, Host 2: Curious/Enthusiast) and renders speech into a ready-to-listen `.mp3` using cross-platform neural TTS (`edge-tts`).
 
 ### 2. Reverse-Engineered Google NotebookLM Client
@@ -110,6 +112,42 @@ python -m local_notebook.cli login --cookie-string "SID=...; HSID=...; SSID=..."
 # Option C: Import JSON cookies exported from browser
 python -m local_notebook.cli login --file cookies.json
 ```
+
+### 8. Desktop App
+Launch the native Tkinter workspace for browsing notebooks, adding local sources, and asking grounded questions:
+
+```bash
+python -m local_notebook.desktop
+```
+
+The desktop app is local-first and uses the same `HybridClient` as the CLI. Its workspace keeps source browsing separate from the grounded Q&A panel so research context stays visible while you ask follow-up questions.
+
+### 9. Fully Local RAG Setup
+All RAG components can run on this computer:
+
+| Component | Local implementation |
+|---|---|
+| Document loading | Local PDF, Markdown, text, and URL parsing |
+| Chunking and metadata | Local parser with page and character offsets |
+| Retrieval | Cached local TF-IDF + optional Ollama dense embeddings, combined as hybrid search |
+| Generation | Ollama on the local GPU |
+| Model default | `qwen2.5:7b` for a 6 GB GPU |
+| Embedding default | `nomic-embed-text` through Ollama |
+| Storage | Local SQLite database |
+| Vector database upgrade path | Chroma, Qdrant, or FAISS can be added locally |
+| Citations | Generated from local source chunks |
+| Workflows | Local multi-document Q&A and podcast generation |
+
+Start Ollama and download the local model:
+
+```bash
+ollama serve
+ollama pull qwen2.5:7b
+ollama pull nomic-embed-text
+python -m local_notebook.desktop
+```
+
+Cloud Gemini/OpenAI fallback is disabled by default. To explicitly enable it, set `LOCAL_NOTEBOOK_LOCAL_ONLY=0`.
 
 ---
 

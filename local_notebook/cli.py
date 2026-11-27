@@ -7,6 +7,7 @@ from rich.table import Table
 from rich.panel import Panel
 from rich.markdown import Markdown
 from local_notebook.hybrid import HybridClient
+from local_notebook.models import ChatTurn
 from local_notebook.google.auth import GoogleAuthManager
 from local_notebook.config import DB_PATH, SESSION_PATH
 
@@ -223,7 +224,8 @@ def chat(
     nb = client.get_notebook(notebook_id, backend=backend)
     title = nb.title if nb else notebook_id
     console.print(f"[bold cyan]Starting interactive chat with notebook: '{title}' ({backend})[/bold cyan]")
-    console.print("[dim]Type 'exit', 'quit', or 'q' to end session.[/dim]\n")
+    console.print("[dim]Type 'clear' to reset chat history, or 'exit', 'quit', or 'q' to end session.[/dim]\n")
+    history: list[ChatTurn] = []
 
     while True:
         try:
@@ -233,9 +235,16 @@ def chat(
             if query.lower() in ("exit", "quit", "q"):
                 console.print("[cyan]Exiting chat session. Goodbye![/cyan]")
                 break
+            if query.lower() in ("clear", "/clear"):
+                history.clear()
+                console.print("[dim]Chat history cleared.[/dim]\n")
+                continue
 
             with console.status("[cyan]Grounding answer in sources...[/cyan]"):
-                answer = client.query(notebook_id, query, backend=backend)
+                answer = client.query(notebook_id, query, backend=backend, history=history)
+
+            history.append(ChatTurn(role="user", content=query))
+            history.append(ChatTurn(role="assistant", content=answer.content))
 
             console.print()
             console.print(Panel(

@@ -33,9 +33,30 @@ def test_chunking():
 
 
 def test_html_extractor():
-    html = "<html><head><title>Test</title><style>body { color: red; }</style></head><body><h1>Main Title</h1><p>Important article paragraph.</p></body></html>"
+    html = "<html><head><title>Test</title><style>body { color: red; }</style></head><body><h1>Main Title</h1><p>Important article paragraph.</p><p>Second paragraph.</p></body></html>"
     extractor = HTMLTextExtractor()
     extractor.feed(html)
     text = extractor.get_text()
     assert "body { color: red; }" not in text
-    assert "Important article paragraph." in text
+    assert "Important article paragraph.\n\nSecond paragraph." in text
+
+
+def test_chunk_overlap_and_offsets():
+    p1 = "Alpha beta gamma delta epsilon zeta eta theta iota kappa."
+    p2 = "Lambda mu nu xi omicron pi rho sigma tau upsilon phi chi."
+    long_p = " ".join(["quantum"] * 30)
+    chunks = DocumentParser.chunk_document(
+        source_id="src1",
+        notebook_id="nb1",
+        pages_or_sections=[(f"{p1}\n\n{p2}\n\n{long_p}", 1)],
+        chunk_size=80,
+        chunk_overlap=20,
+    )
+    assert len(chunks) >= 3
+    # Verify overlap carried from first chunk into second chunk
+    assert "kappa." in chunks[0].text
+    assert "kappa." in chunks[1].text
+    for chunk in chunks:
+        assert len(chunk.text) <= 80
+        assert chunk.end_char > chunk.start_char
+        assert chunk.end_char - chunk.start_char == len(chunk.text)
