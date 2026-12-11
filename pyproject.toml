@@ -19,11 +19,14 @@ dependencies = [
     "numpy>=1.20.0",
     "edge-tts>=6.1.0",
     "llama-index-core>=0.12.0",
+    "markdown-it-py>=3.0.0",
+    "pygments>=2.15.0",
 ]
 
 [project.optional-dependencies]
 browser = ["playwright>=1.40.0"]
 dev = ["pytest>=7.0.0"]
+packaging = ["pyinstaller>=6.0.0"]
 
 [project.scripts]
 local-notebook = "local_notebook.cli:main"

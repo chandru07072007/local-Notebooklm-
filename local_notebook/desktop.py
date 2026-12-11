@@ -7,8 +7,19 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any, Callable, Dict, List, Optional
 
 from local_notebook.hybrid import HybridClient
+from local_notebook.local.bootstrap import (
+    SetupReport,
+    inspect_environment,
+    run_auto_setup,
+    start_ollama_server,
+)
 from local_notebook.models import Answer, ChatTurn, Notebook
-from local_notebook.ui_markdown import configure_markdown_tags, insert_markdown
+from local_notebook.ui_markdown import (
+    BASE_LEFT_MARGIN,
+    BASE_RIGHT_MARGIN,
+    configure_markdown_tags,
+    insert_markdown,
+)
 
 _SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 
@@ -16,13 +27,19 @@ _SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇"
 class _ResearchCard(tk.Frame):
     """Collapsible Copilot-style live research trace embedded inside an assistant turn."""
 
-    def __init__(self, parent: tk.Widget, colors: Dict[str, str]) -> None:
+    def __init__(
+        self,
+        parent: tk.Widget,
+        colors: Dict[str, str],
+        width: int = 560,
+        scroll_handler: Optional[Callable[[Any], None]] = None,
+    ) -> None:
         super().__init__(
             parent,
             bg="#F8F5FF",
             highlightbackground="#E2D9F3",
             highlightthickness=1,
-            padx=10,
+            padx=12,
             pady=8,
         )
         self.colors = colors
@@ -32,6 +49,12 @@ class _ResearchCard(tk.Frame):
         self.steps: Dict[str, Dict[str, Any]] = {}
         self._step_order: List[str] = []
         self._step_labels: Dict[str, tk.Label] = {}
+        self._card_width = max(320, width)
+        self._scroll_handler = scroll_handler
+
+        # Zero-height spacer locks card width while preserving automatic vertical height.
+        self._width_spacer = tk.Frame(self, bg="#F8F5FF", height=0, width=self._card_width - 24)
+        self._width_spacer.pack(fill="x")
 
         header = tk.Frame(self, bg="#F8F5FF")
         header.pack(fill="x")
@@ -50,6 +73,20 @@ class _ResearchCard(tk.Frame):
 
         self.body = tk.Frame(self, bg="#F8F5FF")
         self.body.pack(fill="x", pady=(6, 0))
+        self._bind_scroll(self, header, self.toggle_btn, self.body)
+
+    def _bind_scroll(self, *widgets: tk.Widget) -> None:
+        if self._scroll_handler is None:
+            return
+        for widget in widgets:
+            widget.bind("<MouseWheel>", self._scroll_handler)
+
+    def set_width(self, width: int) -> None:
+        self._card_width = max(320, width)
+        self._width_spacer.configure(width=self._card_width - 24)
+        wrap = max(240, self._card_width - 40)
+        for lbl in self._step_labels.values():
+            lbl.configure(wraplength=wrap)
 
     def toggle(self) -> None:
         self.expanded = not self.expanded
@@ -70,9 +107,10 @@ class _ResearchCard(tk.Frame):
                 font=("Segoe UI", 9),
                 justify="left",
                 anchor="w",
-                wraplength=560,
+                wraplength=max(240, self._card_width - 40),
             )
             lbl.pack(fill="x", anchor="w", pady=1)
+            self._bind_scroll(lbl)
             self._step_labels[step] = lbl
 
         self.steps[step] = {"status": status, "detail": detail, "matches": matches or []}
@@ -126,6 +164,229 @@ class _ResearchCard(tk.Frame):
         self._step_labels[step].configure(text="\n".join(lines), fg=fg)
 
 
+class _SetupDialog(tk.Toplevel):
+    """Pre-flight check & automatic installer dialog for DB, Ollama, and AI models."""
+
+    def __init__(
+        self,
+        parent: tk.Tk,
+        colors: Dict[str, str],
+        db_path: Any,
+        initial_report: Optional[SetupReport],
+        on_complete: Callable[[], None],
+        on_seed_sample: Callable[[], None],
+    ) -> None:
+        super().__init__(parent)
+        self.colors = colors
+        self.db_path = db_path
+        self.on_complete = on_complete
+        self.on_seed_sample = on_seed_sample
+        self._running = False
+
+        self.title("Local Notebook — System Setup & Checks")
+        self.geometry("580x440")
+        self.resizable(False, False)
+        self.configure(bg=colors["canvas"])
+        self.transient(parent)
+
+        container = tk.Frame(self, bg=colors["surface"], highlightbackground=colors["border"], highlightthickness=1, padx=20, pady=18)
+        container.pack(fill="both", expand=True, padx=18, pady=18)
+
+        tk.Label(
+            container,
+            text="Local AI & Database Setup",
+            bg=colors["surface"],
+            fg=colors["text"],
+            font=("Segoe UI", 14, "bold"),
+            anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            container,
+            text="Checks local SQLite storage, Ollama runtime, and required AI models.",
+            bg=colors["surface"],
+            fg=colors["muted"],
+            font=("Segoe UI", 9),
+            anchor="w",
+        ).pack(fill="x", pady=(2, 12))
+
+        self.rows: Dict[str, tk.Label] = {}
+        for key, label_text in (
+            ("db", "1. SQLite Database"),
+            ("ollama_bin", "2. Ollama Runtime"),
+            ("ollama_srv", "3. Ollama Service"),
+            ("embed", "4. Embedding Model"),
+            ("llm", "5. Local LLM Model"),
+        ):
+            lbl = tk.Label(
+                container,
+                text=f"○  {label_text}: checking...",
+                bg=colors["surface"],
+                fg=colors["text"],
+                font=("Segoe UI", 10),
+                anchor="w",
+                justify="left",
+                wraplength=500,
+            )
+            lbl.pack(fill="x", pady=4)
+            self.rows[key] = lbl
+
+        self.status_label = tk.Label(
+            container,
+            text="Ready",
+            bg=colors["surface"],
+            fg=colors["primary_dark"],
+            font=("Segoe UI", 9, "bold"),
+            anchor="w",
+        )
+        self.status_label.pack(fill="x", pady=(12, 4))
+
+        self.progress = ttk.Progressbar(
+            container,
+            style="Index.Horizontal.TProgressbar",
+            mode="determinate",
+            maximum=100,
+            value=0,
+        )
+        self.progress.pack(fill="x", pady=(0, 14))
+
+        btn_row = tk.Frame(container, bg=colors["surface"])
+        btn_row.pack(fill="x")
+
+        self.install_btn = ttk.Button(
+            btn_row,
+            text="Auto-Install Missing",
+            style="App.TButton",
+            command=self._run_install,
+        )
+        self.install_btn.pack(side="left")
+
+        self.recheck_btn = ttk.Button(
+            btn_row,
+            text="Re-check",
+            style="Secondary.TButton",
+            command=self._refresh_async,
+        )
+        self.recheck_btn.pack(side="left", padx=(8, 0))
+
+        self.sample_btn = ttk.Button(
+            btn_row,
+            text="Load Sample Notebook",
+            style="Secondary.TButton",
+            command=self._load_sample,
+        )
+        self.sample_btn.pack(side="left", padx=(8, 0))
+
+        ttk.Button(
+            btn_row,
+            text="Close",
+            style="Secondary.TButton",
+            command=self.destroy,
+        ).pack(side="right")
+
+        if initial_report is not None:
+            self._apply_report(initial_report)
+        else:
+            self._refresh_async()
+
+    def _refresh_async(self) -> None:
+        if self._running:
+            return
+        self.status_label.configure(text="Checking environment...")
+
+        def worker() -> None:
+            report = inspect_environment(db_path=self.db_path)
+            if self.winfo_exists():
+                self.after(0, lambda r=report: self._apply_report(r))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _run_install(self) -> None:
+        if self._running:
+            return
+        self._running = True
+        self.install_btn.state(["disabled"])
+        self.recheck_btn.state(["disabled"])
+        self.progress.configure(mode="indeterminate", value=0)
+        self.progress.start(12)
+
+        def on_progress(event: Dict[str, Any]) -> None:
+            if self.winfo_exists():
+                self.after(0, lambda e=event: self._on_progress(e))
+
+        def worker() -> None:
+            report = run_auto_setup(db_path=self.db_path, on_progress=on_progress)
+            if self.winfo_exists():
+                self.after(0, lambda r=report: self._finish_install(r))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_progress(self, event: Dict[str, Any]) -> None:
+        detail = event.get("detail", "Installing...")
+        pct = event.get("percent")
+        self.status_label.configure(text=detail)
+        if pct is not None:
+            self.progress.stop()
+            self.progress.configure(mode="determinate", maximum=100, value=float(pct))
+
+    def _finish_install(self, report: SetupReport) -> None:
+        self._running = False
+        self.progress.stop()
+        self.install_btn.state(["!disabled"])
+        self.recheck_btn.state(["!disabled"])
+        self._apply_report(report)
+        self.on_complete()
+        if report.errors:
+            messagebox.showwarning("Setup Warnings", "\n".join(report.errors), parent=self)
+
+    def _load_sample(self) -> None:
+        self.on_seed_sample()
+        self._refresh_async()
+
+    def _apply_report(self, report: SetupReport) -> None:
+        def _set(key: str, ok: bool, text: str) -> None:
+            icon = "✓" if ok else "✕"
+            fg = self.colors["success"] if ok else self.colors["danger"]
+            self.rows[key].configure(text=f"{icon}  {text}", fg=fg)
+
+        _set(
+            "db",
+            report.db_ready,
+            f"SQLite Database ready ({report.notebook_count} notebooks, {report.chunk_count} chunks)",
+        )
+        _set(
+            "ollama_bin",
+            report.ollama_installed,
+            f"Ollama Runtime: {report.ollama_path}" if report.ollama_installed else "Ollama Runtime: Not installed",
+        )
+        _set(
+            "ollama_srv",
+            report.ollama_running,
+            "Ollama Service: Running on localhost:11434" if report.ollama_running else "Ollama Service: Not running",
+        )
+        _set(
+            "embed",
+            report.embed_ready,
+            f"Embedding Model ({report.embed_model}): Installed" if report.embed_ready else f"Embedding Model ({report.embed_model}): Missing",
+        )
+        _set(
+            "llm",
+            report.llm_ready,
+            f"Local LLM ({report.llm_model}): Installed" if report.llm_ready else f"Local LLM ({report.llm_model}): Missing",
+        )
+
+        if report.all_ready:
+            self.status_label.configure(text="All checks passed — Local Notebook is ready!", fg=self.colors["success"])
+            self.progress.configure(mode="determinate", maximum=100, value=100)
+            self.install_btn.state(["disabled"])
+        else:
+            self.status_label.configure(
+                text="Missing components detected. Click 'Auto-Install Missing' to set up automatically.",
+                fg=self.colors["warning"],
+            )
+            self.progress.configure(mode="determinate", maximum=100, value=0)
+            self.install_btn.state(["!disabled"])
+
+
 class LocalNotebookDesktop(tk.Tk):
     """A modern, keyboard-friendly desktop workspace around HybridClient."""
 
@@ -157,6 +418,7 @@ class LocalNotebookDesktop(tk.Tk):
         self._anim_running = False
         self._anim_frame = 0
         self._active_research_card: Optional[_ResearchCard] = None
+        self._research_cards: List[_ResearchCard] = []
         self._active_stream_active = False
         self._stream_raw_buffer: list[str] = []
         self._indexing_active = False
@@ -169,7 +431,7 @@ class LocalNotebookDesktop(tk.Tk):
         self._configure_theme()
         self._build_layout()
         self._refresh_notebooks()
-        self._refresh_status_async()
+        self.after(200, self._run_startup_check_async)
 
     def _configure_theme(self) -> None:
         style = ttk.Style(self)
@@ -289,8 +551,18 @@ class LocalNotebookDesktop(tk.Tk):
             padx=10,
             pady=4,
             font=("Segoe UI", 8, "bold"),
+            cursor="hand2",
         )
         self.ollama_pill.pack(side="left", padx=(0, 8))
+        self.ollama_pill.bind("<Button-1>", lambda _e: self._open_setup_dialog())
+
+        self.setup_button = ttk.Button(
+            right_pills,
+            text="System Setup",
+            style="Secondary.TButton",
+            command=self._open_setup_dialog,
+        )
+        self.setup_button.pack(side="left", padx=(0, 8))
 
         self.backend_label = tk.Label(
             right_pills,
@@ -446,6 +718,7 @@ class LocalNotebookDesktop(tk.Tk):
             cursor="arrow",
         )
         self.answer_text.pack(side="left", fill="both", expand=True)
+        self.answer_text.bind("<Configure>", self._on_chat_resize)
         self.chat_scrollbar.configure(command=self.answer_text.yview)
         self._configure_chat_tags()
 
@@ -468,6 +741,9 @@ class LocalNotebookDesktop(tk.Tk):
             "welcome_title",
             font=("Segoe UI", 13, "bold"),
             foreground=self.COLORS["text"],
+            lmargin1=BASE_LEFT_MARGIN,
+            lmargin2=BASE_LEFT_MARGIN,
+            rmargin=BASE_RIGHT_MARGIN,
             spacing1=6,
             spacing3=4,
         )
@@ -475,6 +751,9 @@ class LocalNotebookDesktop(tk.Tk):
             "welcome_body",
             font=("Segoe UI", 10),
             foreground=self.COLORS["muted"],
+            lmargin1=BASE_LEFT_MARGIN,
+            lmargin2=BASE_LEFT_MARGIN,
+            rmargin=BASE_RIGHT_MARGIN,
             spacing3=8,
         )
         self.answer_text.tag_configure(
@@ -482,24 +761,31 @@ class LocalNotebookDesktop(tk.Tk):
             font=("Segoe UI", 8, "bold"),
             foreground=self.COLORS["primary_dark"],
             background="#EDE9FE",
+            justify="right",
+            lmargin1=96,
+            lmargin2=96,
+            rmargin=BASE_RIGHT_MARGIN,
             spacing1=10,
         )
         self.answer_text.tag_configure(
             "user_bubble",
             font=("Segoe UI", 10, "bold"),
             foreground=self.COLORS["text"],
-            background="#F7F4FF",
-            lmargin1=10,
-            lmargin2=10,
-            rmargin=10,
-            spacing1=4,
-            spacing3=8,
+            justify="right",
+            lmargin1=96,
+            lmargin2=96,
+            rmargin=BASE_RIGHT_MARGIN,
+            spacing1=3,
+            spacing3=6,
         )
         self.answer_text.tag_configure(
             "assistant_badge",
             font=("Segoe UI", 8, "bold"),
             foreground="#FFFFFF",
             background=self.COLORS["sidebar"],
+            lmargin1=BASE_LEFT_MARGIN,
+            lmargin2=BASE_LEFT_MARGIN,
+            rmargin=BASE_RIGHT_MARGIN,
             spacing1=10,
         )
         self.answer_text.tag_configure(
@@ -507,6 +793,12 @@ class LocalNotebookDesktop(tk.Tk):
             font=("Segoe UI", 8),
             foreground=self.COLORS["muted"],
             spacing1=10,
+        )
+        self.answer_text.tag_configure(
+            "assistant_card_line",
+            lmargin1=BASE_LEFT_MARGIN,
+            lmargin2=BASE_LEFT_MARGIN,
+            rmargin=BASE_RIGHT_MARGIN,
         )
         self.answer_text.tag_configure(
             "stream_cursor",
@@ -517,6 +809,9 @@ class LocalNotebookDesktop(tk.Tk):
             "sources_header",
             font=("Segoe UI", 9, "bold"),
             foreground=self.COLORS["primary_dark"],
+            lmargin1=BASE_LEFT_MARGIN,
+            lmargin2=BASE_LEFT_MARGIN,
+            rmargin=BASE_RIGHT_MARGIN,
             spacing1=6,
             spacing3=2,
         )
@@ -524,17 +819,79 @@ class LocalNotebookDesktop(tk.Tk):
             "source_item",
             font=("Segoe UI", 9),
             foreground=self.COLORS["muted"],
-            lmargin1=12,
-            lmargin2=24,
+            lmargin1=BASE_LEFT_MARGIN,
+            lmargin2=BASE_LEFT_MARGIN + 22,
+            rmargin=BASE_RIGHT_MARGIN,
             spacing3=2,
         )
         self.answer_text.tag_configure(
             "turn_divider",
             font=("Segoe UI", 6),
             foreground=self.COLORS["border"],
+            lmargin1=BASE_LEFT_MARGIN,
+            lmargin2=BASE_LEFT_MARGIN,
+            rmargin=BASE_RIGHT_MARGIN,
             spacing1=8,
             spacing3=4,
         )
+
+    def _on_chat_resize(self, event: Any) -> None:
+        target_width = max(320, int(getattr(event, "width", 600)) - 48)
+        for card in self._research_cards:
+            if card.winfo_exists():
+                card.set_width(target_width)
+
+    def _forward_chat_scroll(self, event: Any) -> None:
+        delta = getattr(event, "delta", 0)
+        if delta:
+            self.answer_text.yview_scroll(int(-1 * (delta / 120)) or (-1 if delta > 0 else 1), "units")
+
+    def _run_startup_check_async(self) -> None:
+        notebook_id = self.selected_notebook.id if self.selected_notebook else None
+
+        def worker() -> None:
+            report = inspect_environment(db_path=self.client.local.storage.db_path)
+            if report.ollama_installed and not report.ollama_running:
+                start_ollama_server(ollama_path=report.ollama_path)
+                report = inspect_environment(db_path=self.client.local.storage.db_path)
+
+            status = self.client.local.get_local_status(notebook_id)
+            self.after(0, lambda s=status, r=report: self._on_startup_checked(s, r))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_startup_checked(self, status: Dict[str, Any], report: SetupReport) -> None:
+        self._apply_status(status)
+        if not report.all_ready and self.winfo_exists():
+            self._open_setup_dialog(initial_report=report)
+
+    def _open_setup_dialog(self, initial_report: Optional[SetupReport] = None) -> None:
+        _SetupDialog(
+            parent=self,
+            colors=self.COLORS,
+            db_path=self.client.local.storage.db_path,
+            initial_report=initial_report,
+            on_complete=self._on_setup_finished,
+            on_seed_sample=self._seed_sample_notebook,
+        )
+
+    def _on_setup_finished(self) -> None:
+        self._refresh_notebooks()
+        self._refresh_status_async()
+
+    def _seed_sample_notebook(self) -> None:
+        if self._busy_index:
+            return
+        nb = self.client.local.seed_sample_notebook()
+        if nb:
+            self._refresh_notebooks()
+            for idx, item in enumerate(self.notebooks):
+                if item.id == nb.id:
+                    self.notebook_list.selection_clear(0, tk.END)
+                    self.notebook_list.selection_set(idx)
+                    self._select_notebook(idx)
+                    break
+            self._refresh_status_async()
 
     def _refresh_status_async(self) -> None:
         notebook_id = self.selected_notebook.id if self.selected_notebook else None
@@ -605,6 +962,7 @@ class LocalNotebookDesktop(tk.Tk):
         self._refresh_status_async()
 
     def _show_welcome(self, title: str, subtitle: str) -> None:
+        self._research_cards.clear()
         self.answer_text.configure(state="normal")
         self.answer_text.delete("1.0", tk.END)
         self.answer_text.insert(tk.END, f"{title}\n", ("welcome_title",))
@@ -777,19 +1135,29 @@ class LocalNotebookDesktop(tk.Tk):
             self.answer_text.insert(tk.END, "─" * 58 + "\n", ("turn_divider",))
 
         self.answer_text.insert(tk.END, " YOU ", ("user_badge",))
-        self.answer_text.insert(tk.END, f"\n{question}\n\n", ("user_bubble",))
+        self.answer_text.insert(tk.END, "\n", ("user_bubble",))
+        self.answer_text.insert(tk.END, f"{question}\n\n", ("user_bubble",))
 
         self.answer_text.insert(tk.END, " LOCAL NOTEBOOK ", ("assistant_badge",))
         self.answer_text.insert(tk.END, "  Copilot Grounded RAG\n", ("assistant_meta",))
 
-        research_card = _ResearchCard(self.answer_text, self.COLORS)
+        raw_w = self.answer_text.winfo_width()
+        card_width = max(320, (raw_w if raw_w > 100 else 640) - 48)
+        research_card = _ResearchCard(
+            self.answer_text,
+            self.COLORS,
+            width=card_width,
+            scroll_handler=self._forward_chat_scroll,
+        )
         self._active_research_card = research_card
+        self._research_cards.append(research_card)
         self.answer_text.window_create(tk.END, window=research_card, pady=6)
-        self.answer_text.insert(tk.END, "\n", ("md_body",))
+        self.answer_text.insert(tk.END, "\n", ("assistant_card_line",))
 
-        self.answer_text.mark_set("stream_start", tk.INSERT)
+        # Anchor stream marks at the true end of the buffer ("end-1c"), never tk.INSERT.
+        self.answer_text.mark_set("stream_start", "end-1c")
         self.answer_text.mark_gravity("stream_start", "left")
-        self.answer_text.mark_set("stream_end", tk.INSERT)
+        self.answer_text.mark_set("stream_end", "end-1c")
         self.answer_text.mark_gravity("stream_end", "right")
         self.answer_text.mark_set("cursor_mark", "stream_end")
         self.answer_text.mark_gravity("cursor_mark", "right")
@@ -800,6 +1168,8 @@ class LocalNotebookDesktop(tk.Tk):
         self.answer_text.configure(state="disabled")
 
     def _handle_research_event(self, event: Dict[str, Any]) -> None:
+        if not self._active_stream_active:
+            return
         etype = event.get("type")
         if etype == "step" and self._active_research_card is not None:
             step = event.get("step", "")
@@ -816,6 +1186,8 @@ class LocalNotebookDesktop(tk.Tk):
                 self._append_stream_token(delta)
 
     def _append_stream_token(self, delta: str) -> None:
+        if not self._active_stream_active:
+            return
         self._stream_raw_buffer.append(delta)
         self.answer_text.configure(state="normal")
         self._remove_cursor_if_present()
@@ -846,20 +1218,22 @@ class LocalNotebookDesktop(tk.Tk):
         self.answer_text.configure(state="normal")
         self._remove_cursor_if_present()
         self.answer_text.delete("stream_start", "stream_end")
-        insert_markdown(self.answer_text, answer.content, index="stream_start")
+        # Insert into right-gravity "stream_end" so Markdown blocks appear in forward order.
+        insert_markdown(self.answer_text, answer.content, index="stream_end")
 
         if answer.citations:
             self.answer_text.insert("stream_end", "\nSources\n", ("sources_header",))
             for cite in answer.citations:
                 page_str = f" (Page {cite.page_number})" if cite.page_number else ""
-                self.answer_text.insert("stream_end", f"[{cite.number}]", ("md_citation",))
+                self.answer_text.insert("stream_end", f"[{cite.number}]", ("source_item", "md_citation"))
                 self.answer_text.insert(
                     "stream_end",
                     f" {cite.source_title}{page_str}: {cite.snippet.strip()}\n",
                     ("source_item",),
                 )
 
-        self.answer_text.insert(tk.END, "\n", ("md_body",))
+        self.answer_text.insert("stream_end", "\n", ("md_body",))
+        self.answer_text.mark_unset("stream_start", "stream_end", "cursor_mark")
         self.answer_text.see(tk.END)
         self.answer_text.configure(state="disabled")
 
@@ -876,6 +1250,7 @@ class LocalNotebookDesktop(tk.Tk):
             self._active_research_card = None
         self.answer_text.configure(state="normal")
         self._remove_cursor_if_present()
+        self.answer_text.mark_unset("stream_start", "stream_end", "cursor_mark")
         self.answer_text.configure(state="disabled")
         messagebox.showerror("Action failed", message, parent=self)
 
@@ -898,7 +1273,7 @@ class LocalNotebookDesktop(tk.Tk):
         if self._active_research_card is not None:
             self._active_research_card.tick(self._anim_frame)
 
-        if self._active_stream_active:
+        if self._active_stream_active and "stream_end" in self.answer_text.mark_names():
             self.answer_text.configure(state="normal")
             self._remove_cursor_if_present()
             if (self._anim_frame // 3) % 2 == 0:

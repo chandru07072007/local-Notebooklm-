@@ -1,15 +1,15 @@
 """Local Engine Facade coordinating storage, parsers, RAG, and Audio Overview."""
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
-import requests
 from local_notebook.config import (
     CHUNK_SIZE,
     CHUNK_OVERLAP,
     DEFAULT_LOCAL_MODEL,
-    OLLAMA_BASE_URL,
     OLLAMA_EMBEDDING_MODEL,
+    SAMPLES_DIR,
 )
 from local_notebook.models import Notebook, Source, Answer, ChatTurn, Podcast
+from local_notebook.local.bootstrap import inspect_environment
 from local_notebook.local.storage import LocalStorage
 from local_notebook.local.parsers import DocumentParser
 from local_notebook.local.vector_store import VectorStore
@@ -103,25 +103,11 @@ class LocalEngine:
         return self.storage.list_sources(notebook_id)
 
     def get_local_status(self, notebook_id: Optional[str] = None) -> Dict[str, Any]:
-        """Checks Ollama server/model readiness and optional notebook index counts."""
-        ollama_online = False
-        available_models: List[str] = []
-        try:
-            resp = requests.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=2)
-            if resp.status_code == 200:
-                ollama_online = True
-                available_models = [
-                    m.get("name", "") for m in resp.json().get("models", []) if m.get("name")
-                ]
-        except Exception:
-            pass
+        """Checks database, Ollama server/model readiness, and notebook index counts."""
+        report = inspect_environment(db_path=self.storage.db_path)
 
-        def _has_model(target: str) -> bool:
-            base = target.split(":")[0]
-            return any(m == target or m.split(":")[0] == base for m in available_models)
-
-        chunk_count = 0
-        embedded_count = 0
+        chunk_count = report.chunk_count
+        embedded_count = report.embedded_count
         if notebook_id:
             chunk_count = len(self.storage.get_chunks_for_notebook(notebook_id))
             embedded_count = len(
@@ -129,14 +115,33 @@ class LocalEngine:
             )
 
         return {
-            "ollama_online": ollama_online,
+            "db_ready": report.db_ready,
+            "db_path": report.db_path,
+            "ollama_installed": report.ollama_installed,
+            "ollama_online": report.ollama_running,
             "llm_model": DEFAULT_LOCAL_MODEL,
             "embed_model": OLLAMA_EMBEDDING_MODEL,
-            "llm_ready": ollama_online and _has_model(DEFAULT_LOCAL_MODEL),
-            "embed_ready": ollama_online and _has_model(OLLAMA_EMBEDDING_MODEL),
+            "llm_ready": report.llm_ready,
+            "embed_ready": report.embed_ready,
+            "all_ready": report.all_ready,
             "chunk_count": chunk_count,
             "embedded_count": embedded_count,
         }
+
+    def seed_sample_notebook(
+        self,
+        on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> Optional[Notebook]:
+        """Creates a starter notebook from the bundled sample document if present."""
+        sample_file = SAMPLES_DIR / "quantum_computing.md"
+        if not sample_file.exists():
+            return None
+        nb = self.create_notebook(
+            "Quantum Computing Starter",
+            "Bundled sample research notebook",
+        )
+        self.add_source(nb.id, str(sample_file), on_progress=on_progress)
+        return nb
 
     def query(
         self,

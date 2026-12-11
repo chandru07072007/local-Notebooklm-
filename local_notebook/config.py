@@ -1,6 +1,14 @@
 """Configuration management for local-notebook."""
 import os
+import sys
 from pathlib import Path
+
+# Resource paths (supports PyInstaller frozen bundles and source checkouts)
+if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+    APP_RESOURCE_DIR = Path(sys._MEIPASS)
+else:
+    APP_RESOURCE_DIR = Path(__file__).resolve().parent.parent
+SAMPLES_DIR = APP_RESOURCE_DIR / "samples"
 
 # Paths
 DEFAULT_BASE_DIR = Path.home() / ".local_notebook"
