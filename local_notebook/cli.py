@@ -7,6 +7,7 @@ from rich.table import Table
 from rich.panel import Panel
 from rich.markdown import Markdown
 from local_notebook.hybrid import HybridClient
+from local_notebook.local.bootstrap import run_auto_setup
 from local_notebook.models import ChatTurn
 from local_notebook.google.auth import GoogleAuthManager
 from local_notebook.config import DB_PATH, SESSION_PATH
@@ -46,6 +47,22 @@ def status():
         "[bold green]Authenticated[/bold green]" if is_google_auth else "[bold yellow]Not Authenticated (Local mode only)[/bold yellow]"
     )
     console.print(table)
+
+
+@app.command("setup")
+def setup():
+    """Checks and automatically installs SQLite DB, Ollama runtime, and AI models."""
+    def _on_progress(event: dict) -> None:
+        log_msg = event.get("log")
+        if not log_msg:
+            return
+        level = event.get("level", "info")
+        color = {"cmd": "cyan", "ok": "green", "warn": "yellow", "err": "red"}.get(level, "white")
+        console.print(f"[{color}]{log_msg}[/{color}]")
+
+    report = run_auto_setup(on_progress=_on_progress)
+    if not report.all_ready:
+        raise typer.Exit(code=1)
 
 
 @app.command("login")

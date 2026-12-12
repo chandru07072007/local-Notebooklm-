@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any, Callable, Dict, List, Optional
 
+from local_notebook.config import ASSETS_DIR
 from local_notebook.hybrid import HybridClient
 from local_notebook.local.bootstrap import (
     SetupReport,
@@ -22,6 +23,33 @@ from local_notebook.ui_markdown import (
 )
 
 _SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+
+
+def _safe_after(widget: tk.Misc, callback: Callable[[], None]) -> None:
+    """Schedules a Tk callback safely, ignoring teardown races when destroyed."""
+    try:
+        if widget.winfo_exists():
+            widget.after(0, callback)
+    except (tk.TclError, RuntimeError):
+        pass
+
+
+def _apply_window_icon(window: tk.Wm) -> None:
+    """Applies the bundled app icon (.ico and .png) to a Tk/Toplevel window."""
+    ico_path = ASSETS_DIR / "icon.ico"
+    png_path = ASSETS_DIR / "icon.png"
+    if ico_path.exists():
+        try:
+            window.iconbitmap(str(ico_path))
+        except tk.TclError:
+            pass
+    if png_path.exists():
+        try:
+            photo = tk.PhotoImage(file=str(png_path))
+            window._app_icon_photo = photo  # Keep reference alive for Tk
+            window.iconphoto(True, photo)
+        except tk.TclError:
+            pass
 
 
 class _ResearchCard(tk.Frame):
@@ -165,7 +193,7 @@ class _ResearchCard(tk.Frame):
 
 
 class _SetupDialog(tk.Toplevel):
-    """Pre-flight check & automatic installer dialog for DB, Ollama, and AI models."""
+    """Pre-flight check & automatic installer dialog with live terminal output."""
 
     def __init__(
         self,
@@ -175,6 +203,7 @@ class _SetupDialog(tk.Toplevel):
         initial_report: Optional[SetupReport],
         on_complete: Callable[[], None],
         on_seed_sample: Callable[[], None],
+        auto_start: bool = False,
     ) -> None:
         super().__init__(parent)
         self.colors = colors
@@ -182,15 +211,17 @@ class _SetupDialog(tk.Toplevel):
         self.on_complete = on_complete
         self.on_seed_sample = on_seed_sample
         self._running = False
+        self._auto_start = auto_start
 
-        self.title("Local Notebook — System Setup & Checks")
-        self.geometry("580x440")
+        self.title("Local Notebook — System Setup & Live Installer")
+        self.geometry("680x590")
         self.resizable(False, False)
         self.configure(bg=colors["canvas"])
         self.transient(parent)
+        _apply_window_icon(self)
 
-        container = tk.Frame(self, bg=colors["surface"], highlightbackground=colors["border"], highlightthickness=1, padx=20, pady=18)
-        container.pack(fill="both", expand=True, padx=18, pady=18)
+        container = tk.Frame(self, bg=colors["surface"], highlightbackground=colors["border"], highlightthickness=1, padx=20, pady=16)
+        container.pack(fill="both", expand=True, padx=16, pady=16)
 
         tk.Label(
             container,
@@ -202,12 +233,12 @@ class _SetupDialog(tk.Toplevel):
         ).pack(fill="x")
         tk.Label(
             container,
-            text="Checks local SQLite storage, Ollama runtime, and required AI models.",
+            text="Verifies and automatically installs SQLite DB, Ollama runtime, and AI models.",
             bg=colors["surface"],
             fg=colors["muted"],
             font=("Segoe UI", 9),
             anchor="w",
-        ).pack(fill="x", pady=(2, 12))
+        ).pack(fill="x", pady=(2, 10))
 
         self.rows: Dict[str, tk.Label] = {}
         for key, label_text in (
@@ -222,12 +253,12 @@ class _SetupDialog(tk.Toplevel):
                 text=f"○  {label_text}: checking...",
                 bg=colors["surface"],
                 fg=colors["text"],
-                font=("Segoe UI", 10),
+                font=("Segoe UI", 9),
                 anchor="w",
                 justify="left",
-                wraplength=500,
+                wraplength=600,
             )
-            lbl.pack(fill="x", pady=4)
+            lbl.pack(fill="x", pady=2)
             self.rows[key] = lbl
 
         self.status_label = tk.Label(
@@ -238,7 +269,7 @@ class _SetupDialog(tk.Toplevel):
             font=("Segoe UI", 9, "bold"),
             anchor="w",
         )
-        self.status_label.pack(fill="x", pady=(12, 4))
+        self.status_label.pack(fill="x", pady=(10, 4))
 
         self.progress = ttk.Progressbar(
             container,
@@ -247,7 +278,43 @@ class _SetupDialog(tk.Toplevel):
             maximum=100,
             value=0,
         )
-        self.progress.pack(fill="x", pady=(0, 14))
+        self.progress.pack(fill="x", pady=(0, 10))
+
+        tk.Label(
+            container,
+            text="INSTALL TERMINAL (files, paths & model downloads)",
+            bg=colors["surface"],
+            fg=colors["muted"],
+            font=("Segoe UI", 8, "bold"),
+            anchor="w",
+        ).pack(fill="x", pady=(0, 4))
+
+        term_frame = tk.Frame(container, bg="#14111D", highlightbackground="#2E2642", highlightthickness=1)
+        term_frame.pack(fill="both", expand=True, pady=(0, 12))
+
+        term_scroll = ttk.Scrollbar(term_frame, orient="vertical")
+        term_scroll.pack(side="right", fill="y")
+
+        self.terminal_text = tk.Text(
+            term_frame,
+            bg="#14111D",
+            fg="#E2DCF5",
+            font=("Consolas", 9),
+            relief="flat",
+            wrap="word",
+            height=10,
+            padx=10,
+            pady=8,
+            state="disabled",
+            yscrollcommand=term_scroll.set,
+        )
+        self.terminal_text.pack(side="left", fill="both", expand=True)
+        term_scroll.configure(command=self.terminal_text.yview)
+        self.terminal_text.tag_configure("cmd", foreground="#A78BFA", font=("Consolas", 9, "bold"))
+        self.terminal_text.tag_configure("ok", foreground="#4ADE80")
+        self.terminal_text.tag_configure("info", foreground="#E2DCF5")
+        self.terminal_text.tag_configure("warn", foreground="#FBBF24")
+        self.terminal_text.tag_configure("err", foreground="#F87171")
 
         btn_row = tk.Frame(container, bg=colors["surface"])
         btn_row.pack(fill="x")
@@ -285,8 +352,43 @@ class _SetupDialog(tk.Toplevel):
 
         if initial_report is not None:
             self._apply_report(initial_report)
+            self._log_report_summary(initial_report)
+            if self._auto_start and not initial_report.all_ready:
+                self.after(150, self._run_install)
         else:
             self._refresh_async()
+
+    def _log_terminal(self, text: str, level: str = "info") -> None:
+        if not text:
+            return
+        tag = level if level in ("cmd", "ok", "info", "warn", "err") else "info"
+        self.terminal_text.configure(state="normal")
+        self.terminal_text.insert(tk.END, text.rstrip("\n") + "\n", (tag,))
+        self.terminal_text.see(tk.END)
+        self.terminal_text.configure(state="disabled")
+
+    def _log_report_summary(self, report: SetupReport) -> None:
+        self._log_terminal(f"$ inspect environment --db \"{report.db_path}\"", "cmd")
+        self._log_terminal(
+            f"[{'OK' if report.db_ready else 'ERR'}] Database file: {report.db_path}",
+            "ok" if report.db_ready else "err",
+        )
+        self._log_terminal(
+            f"[{'OK' if report.ollama_installed else 'WARN'}] Ollama binary: {report.ollama_path or 'Not found'}",
+            "ok" if report.ollama_installed else "warn",
+        )
+        self._log_terminal(
+            f"[{'OK' if report.ollama_running else 'WARN'}] Ollama service: http://localhost:11434",
+            "ok" if report.ollama_running else "warn",
+        )
+        self._log_terminal(
+            f"[{'OK' if report.embed_ready else 'WARN'}] Embedding model: {report.embed_model}",
+            "ok" if report.embed_ready else "warn",
+        )
+        self._log_terminal(
+            f"[{'OK' if report.llm_ready else 'WARN'}] Local LLM model: {report.llm_model}",
+            "ok" if report.llm_ready else "warn",
+        )
 
     def _refresh_async(self) -> None:
         if self._running:
@@ -295,8 +397,15 @@ class _SetupDialog(tk.Toplevel):
 
         def worker() -> None:
             report = inspect_environment(db_path=self.db_path)
-            if self.winfo_exists():
-                self.after(0, lambda r=report: self._apply_report(r))
+
+            def _ui() -> None:
+                self._apply_report(report)
+                self._log_report_summary(report)
+                if self._auto_start and not report.all_ready:
+                    self._auto_start = False
+                    self._run_install()
+
+            _safe_after(self, _ui)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -304,26 +413,30 @@ class _SetupDialog(tk.Toplevel):
         if self._running:
             return
         self._running = True
+        self._auto_start = False
         self.install_btn.state(["disabled"])
         self.recheck_btn.state(["disabled"])
         self.progress.configure(mode="indeterminate", value=0)
         self.progress.start(12)
+        self._log_terminal("$ local-notebook setup --auto", "cmd")
 
         def on_progress(event: Dict[str, Any]) -> None:
-            if self.winfo_exists():
-                self.after(0, lambda e=event: self._on_progress(e))
+            _safe_after(self, lambda e=event: self._on_progress(e))
 
         def worker() -> None:
             report = run_auto_setup(db_path=self.db_path, on_progress=on_progress)
-            if self.winfo_exists():
-                self.after(0, lambda r=report: self._finish_install(r))
+            _safe_after(self, lambda r=report: self._finish_install(r))
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_progress(self, event: Dict[str, Any]) -> None:
         detail = event.get("detail", "Installing...")
         pct = event.get("percent")
+        log_msg = event.get("log")
+        level = event.get("level", "info")
         self.status_label.configure(text=detail)
+        if log_msg:
+            self._log_terminal(log_msg, level=level)
         if pct is not None:
             self.progress.stop()
             self.progress.configure(mode="determinate", maximum=100, value=float(pct))
@@ -428,6 +541,7 @@ class LocalNotebookDesktop(tk.Tk):
         self.geometry("1220x790")
         self.minsize(940, 640)
         self.configure(bg=self.COLORS["canvas"])
+        _apply_window_icon(self)
         self._configure_theme()
         self._build_layout()
         self._refresh_notebooks()
@@ -856,16 +970,20 @@ class LocalNotebookDesktop(tk.Tk):
                 report = inspect_environment(db_path=self.client.local.storage.db_path)
 
             status = self.client.local.get_local_status(notebook_id)
-            self.after(0, lambda s=status, r=report: self._on_startup_checked(s, r))
+            _safe_after(self, lambda s=status, r=report: self._on_startup_checked(s, r))
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_startup_checked(self, status: Dict[str, Any], report: SetupReport) -> None:
         self._apply_status(status)
         if not report.all_ready and self.winfo_exists():
-            self._open_setup_dialog(initial_report=report)
+            self._open_setup_dialog(initial_report=report, auto_start=True)
 
-    def _open_setup_dialog(self, initial_report: Optional[SetupReport] = None) -> None:
+    def _open_setup_dialog(
+        self,
+        initial_report: Optional[SetupReport] = None,
+        auto_start: bool = False,
+    ) -> None:
         _SetupDialog(
             parent=self,
             colors=self.COLORS,
@@ -873,6 +991,7 @@ class LocalNotebookDesktop(tk.Tk):
             initial_report=initial_report,
             on_complete=self._on_setup_finished,
             on_seed_sample=self._seed_sample_notebook,
+            auto_start=auto_start,
         )
 
     def _on_setup_finished(self) -> None:
@@ -898,7 +1017,7 @@ class LocalNotebookDesktop(tk.Tk):
 
         def worker() -> None:
             status = self.client.local.get_local_status(notebook_id)
-            self.after(0, lambda s=status: self._apply_status(s))
+            _safe_after(self, lambda s=status: self._apply_status(s))
 
         threading.Thread(target=worker, daemon=True).start()
 

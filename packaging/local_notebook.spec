@@ -23,9 +23,12 @@ hiddenimports = (
 
 datas = [
     (str(ROOT / "samples"), "samples"),
+    (str(ROOT / "assets"), "assets"),
 ]
 datas += collect_data_files("llama_index.core")
 datas += collect_data_files("tiktoken")
+
+ICON_PATH = str(ROOT / "assets" / "icon.ico")
 
 desktop_a = Analysis(
     [str(ROOT / "local_notebook" / "desktop.py")],
@@ -70,6 +73,7 @@ desktop_exe = EXE(
     strip=False,
     upx=True,
     console=False,
+    icon=ICON_PATH,
     disable_windowed_traceback=False,
 )
 
@@ -85,6 +89,7 @@ cli_exe = EXE(
     strip=False,
     upx=True,
     console=True,
+    icon=ICON_PATH,
 )
 
 coll = COLLECT(

@@ -1,7 +1,7 @@
 # Local Notebook: Hybrid Local & Reverse-Engineered Google NotebookLM
 
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
-[![Tests](https://img.shields.io/badge/tests-12%20passed-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/tests-28%20passed-brightgreen.svg)]()
 [![License](https://img.shields.io/badge/license-MIT-green.svg)]()
 
 A complete Python library and interactive CLI tool that bridges a **100% local, self-hosted NotebookLM clone** with a **reverse-engineered Google NotebookLM API client**.
@@ -11,11 +11,13 @@ A complete Python library and interactive CLI tool that bridges a **100% local, 
 ## 🌟 Key Features
 
 ### 1. 100% Local Notebook Engine (Offline & Private)
-- **Multi-Source Ingestion**: Ingests PDFs (`pypdf`), Markdown, Plain Text, and Web URLs.
-- **Semantic Chunking & Vector Search**: Automatic document chunking with character offsets and page metadata; fast local vector retrieval using TF-IDF / cosine similarity and dense embeddings.
-- **Strict Grounded RAG with Citations**: Answers questions relying *solely* on notebook documents, providing exact inline citation tokens `[1]`, `[2]` linked to source quotes and page numbers.
-- **LlamaIndex-Compatible Retrieval**: Uses LlamaIndex node/query contracts around the local TF-IDF retriever, preserving offline operation and citation metadata while leaving room for embedding and vector-store upgrades.
-- **Local-Only AI Mode**: Uses Ollama with `qwen2.5:7b` by default on a 6 GB GPU, with no Gemini/OpenAI network fallback unless explicitly enabled.
+- **Multi-Source Ingestion**: Ingests PDFs (`pypdf`), Markdown, Plain Text, and Web URLs with paragraph-preserving HTML extraction.
+- **Chunking & Persistent SQLite Vector Storage**: Overlapping chunks with monotonic character offsets and page metadata; hybrid TF-IDF + persisted Ollama `nomic-embed-text` embeddings stored directly in SQLite (`chunk_embeddings`).
+- **Strict Grounded RAG with Multi-Turn Citations**: Answers questions relying *solely* on notebook documents via Ollama `/api/chat`, supporting follow-up query contextualization, live token streaming, and inline citation tokens (`[1]`, `[1, 2]`) linked to source quotes and page numbers.
+- **LlamaIndex-Compatible Retrieval**: Uses LlamaIndex `TextNode` / `NodeWithScore` contracts around the local hybrid retriever, preserving offline operation and citation metadata.
+- **Copilot-Style Desktop App**: Native Tkinter workspace featuring live indexing progress, collapsible live research steps, real-time token streaming, CommonMark/GFM Markdown rendering (`markdown-it-py` + `Pygments`), and a built-in **System Setup** checker/auto-installer.
+- **Windows `.exe` & Software Installer**: Package as a standalone Windows app (`LocalNotebook.exe` + `local-notebook.exe`) and Inno Setup installer (`LocalNotebookSetup-0.1.0.exe`).
+- **Local-Only AI Mode**: Uses Ollama with `qwen2.5:7b` and `nomic-embed-text` by default, with no Gemini/OpenAI network fallback unless explicitly enabled.
 - **Dual-Host Audio Overview (Podcast Generator)**: Generates conversational, 2-host banter (Host 1: Analytical/Deep-diver, Host 2: Curious/Enthusiast) and renders speech into a ready-to-listen `.mp3` using cross-platform neural TTS (`edge-tts`).
 
 ### 2. Reverse-Engineered Google NotebookLM Client
@@ -42,6 +44,9 @@ pip install -e .
 # (Optional) For automated browser login via Playwright:
 pip install ".[browser]"
 playwright install chromium
+
+# (Optional) For building Windows .exe bundles:
+pip install ".[packaging]"
 ```
 
 ---
@@ -114,29 +119,45 @@ python -m local_notebook.cli login --file cookies.json
 ```
 
 ### 8. Desktop App
-Launch the native Tkinter workspace for browsing notebooks, adding local sources, and asking grounded questions:
+Launch the native Tkinter workspace for browsing notebooks, adding local files or web URLs, and running multi-turn grounded Q&A:
 
 ```bash
 python -m local_notebook.desktop
 ```
 
-The desktop app is local-first and uses the same `HybridClient` as the CLI. Its workspace keeps source browsing separate from the grounded Q&A panel so research context stays visible while you ask follow-up questions.
+The desktop app is local-first and uses the same `HybridClient` as the CLI. Highlights include:
+- **Automatic Startup Check & System Setup Wizard**: Verifies SQLite storage (`~/.local_notebook/local_notebook.db`), locates and auto-starts `ollama serve`, checks/pulls `nomic-embed-text` and `qwen2.5:7b` with live progress, and lets you load the bundled sample notebook in one click.
+- **Live Indexing Banner**: Animates through `parsing` → `chunking` → `embedding` batches → `indexed` without interrupting the chat window.
+- **Copilot-Style Live Research Trace**: Each response displays collapsible live steps (`understanding`, `searching` with matched sources/scores, `generating`, `verifying`).
+- **Standard Markdown & Streaming**: Streams tokens live and formats headings, multi-turn bubbles, nested lists, blockquotes, GFM tables, syntax-highlighted code (`markdown-it-py` + `Pygments`), and `[1]` citation pills.
 
-### 9. Fully Local RAG Setup
+### 9. Windows `.exe` & Installer Build
+Build the portable Windows executables (`dist/LocalNotebook/LocalNotebook.exe` and `local-notebook.exe`) and the Inno Setup software installer (`dist/LocalNotebookSetup-0.1.0.exe`):
+
+```bash
+pip install ".[packaging]"
+# Optional: install Inno Setup 6 for the Setup.exe installer
+winget install -e --id JRSoftware.InnoSetup
+python packaging/build.py
+```
+
+The generated `LocalNotebookSetup-0.1.0.exe` installs per-user under `%LOCALAPPDATA%\Programs\Local Notebook` with Start Menu / optional Desktop shortcuts and an uninstaller.
+
+### 10. Fully Local RAG Setup
 All RAG components can run on this computer:
 
 | Component | Local implementation |
 |---|---|
-| Document loading | Local PDF, Markdown, text, and URL parsing |
-| Chunking and metadata | Local parser with page and character offsets |
-| Retrieval | Cached local TF-IDF + optional Ollama dense embeddings, combined as hybrid search |
-| Generation | Ollama on the local GPU |
+| Document loading | Local PDF, Markdown, text, and paragraph-aware HTML URL parsing |
+| Chunking and metadata | Local parser with word-aligned overlap, page, and character offsets |
+| Retrieval | Calibrated hybrid search combining TF-IDF + persisted Ollama embeddings (`chunk_embeddings`) |
+| Generation | Streaming Ollama `/api/chat` on the local GPU with multi-turn follow-up rewriting |
 | Model default | `qwen2.5:7b` for a 6 GB GPU |
 | Embedding default | `nomic-embed-text` through Ollama |
-| Storage | Local SQLite database |
-| Vector database upgrade path | Chroma, Qdrant, or FAISS can be added locally |
-| Citations | Generated from local source chunks |
-| Workflows | Local multi-document Q&A and podcast generation |
+| Storage | Local SQLite database with `PRAGMA foreign_keys = ON` cascades |
+| Setup & Packaging | `local_notebook.local.bootstrap` auto-setup + PyInstaller / Inno Setup |
+| Citations | Verified `[1]`, `[1, 2]` tokens mapped to local source chunks & pages |
+| Workflows | Local multi-document Q&A, Copilot-style desktop chat, and podcast generation |
 
 Start Ollama and download the local model:
 
@@ -190,7 +211,7 @@ for g_nb in google_notebooks:
 python -m pytest tests/
 ```
 
-All 12 unit and integration tests cover SQLite persistence, parsers, RAG, neural TTS podcast dialogue, Google `batchexecute` RPC encoder/decoder, and the CLI suite.
+All 28 unit and integration tests cover SQLite persistence & cascade deletes, chunk overlap/offsets, calibrated hybrid RAG + live events, Markdown/Pygments Desktop UI rendering, bootstrap/auto-setup checks, neural TTS podcast dialogue, Google `batchexecute` RPC encoder/decoder, and the CLI suite.
 
 ---
 

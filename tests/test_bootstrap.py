@@ -47,6 +47,8 @@ def test_inspect_and_auto_setup_against_local_env():
         stages = [e["stage"] for e in events]
         assert "database" in stages
         assert "complete" in stages
+        logs = "\n".join(e.get("log") or "" for e in events)
+        assert str(db_path) in logs
 
 
 def test_seed_sample_notebook_and_setup_dialog():
@@ -70,6 +72,9 @@ def test_seed_sample_notebook_and_setup_dialog():
                 on_seed_sample=lambda: None,
             )
             dlg.update_idletasks()
+            term_content = dlg.terminal_text.get("1.0", "end")
+            assert str(db_path) in term_content
+            assert "nomic-embed-text" in term_content
             dlg.destroy()
         finally:
             app.destroy()

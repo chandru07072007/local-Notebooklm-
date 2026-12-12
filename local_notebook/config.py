@@ -9,6 +9,7 @@ if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
 else:
     APP_RESOURCE_DIR = Path(__file__).resolve().parent.parent
 SAMPLES_DIR = APP_RESOURCE_DIR / "samples"
+ASSETS_DIR = APP_RESOURCE_DIR / "assets"
 
 # Paths
 DEFAULT_BASE_DIR = Path.home() / ".local_notebook"
