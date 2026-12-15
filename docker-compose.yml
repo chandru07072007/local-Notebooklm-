@@ -1,0 +1,35 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: local-notebook-ollama
+    ports:
+      - "${LOCAL_NOTEBOOK_DOCKER_PORT:-11434}:11434"
+    volumes:
+      - local_notebook_ollama:/root/.ollama
+    restart: unless-stopped
+    # Uncomment the deploy section if NVIDIA Container Toolkit is enabled in Docker:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  ollama-init:
+    image: ollama/ollama:latest
+    depends_on:
+      - ollama
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until ollama list >/dev/null 2>&1; do sleep 2; done
+        ollama pull nomic-embed-text
+        ollama pull qwen2.5:7b
+    restart: "no"
+
+volumes:
+  local_notebook_ollama:
+    name: local_notebook_ollama

@@ -315,6 +315,102 @@ def podcast(
         console.print(f"[red]Error generating podcast: {e}[/red]")
 
 
+@app.command("storyboard")
+def storyboard(
+    notebook_id: str = typer.Argument(..., help="Notebook ID to generate 3 critiqued narrative angles"),
+    topic: str = typer.Option("", "--topic", "-t", help="Optional focus topic"),
+):
+    """Generates and critiques 3 distinct narrative angles for deck storyboarding."""
+    try:
+        console.print(f"[cyan]Storyboarding 3 narrative angles for notebook '{notebook_id}'...[/cyan]")
+        with console.status("[cyan]Generating & critiquing angles...[/cyan]"):
+            angles = client.generate_storyboards(notebook_id, topic=topic)
+        for idx, angle in enumerate(angles, start=1):
+            badge = " [bold green][RECOMMENDED][/bold green]" if angle.recommended else ""
+            body = (
+                f"[bold]{angle.hook}[/bold]\n"
+                f"[dim]Audience: {angle.audience}[/dim]\n\n"
+                + "\n".join(f"  {i}. {beat}" for i, beat in enumerate(angle.arc, start=1))
+                + f"\n\n[green]✓ Strength:[/green] {angle.strength}\n"
+                + f"[yellow]⚠ Watch-out:[/yellow] {angle.risk}"
+            )
+            console.print(Panel(body, title=f"Angle {idx}: {angle.title}{badge}", border_style="magenta"))
+    except Exception as e:
+        console.print(f"[red]Error generating storyboards: {e}[/red]")
+
+
+@app.command("slides")
+def slides(
+    notebook_id: str = typer.Argument(..., help="Notebook ID to generate a Slide Deck for"),
+    count: int = typer.Option(7, "--slides", "-n", help="Number of slides (4-12)"),
+    topic: str = typer.Option("", "--topic", "-t", help="Optional focus topic for the slide deck"),
+    theme: str = typer.Option("midnight_plum", "--theme", help="Brand theme id (midnight_plum, executive_slate, emerald_research, minimal_ivory)"),
+    tight: bool = typer.Option(True, "--tight/--full", help="Condense bullets to <=6 words for scannability"),
+    html_out: Optional[str] = typer.Option(None, "--html", help="Export standalone HTML presentation path"),
+    pptx_out: Optional[str] = typer.Option(None, "--pptx", help="Export editable PowerPoint (.pptx) path"),
+    pdf_out: Optional[str] = typer.Option(None, "--pdf", help="Export formatted PDF presentation path"),
+):
+    """Generates a grounded AI Slide Deck from notebook sources."""
+    try:
+        console.print(f"[cyan]Generating {count}-slide deck ({theme}) for notebook '{notebook_id}'...[/cyan]")
+        with console.status("[cyan]Designing slides, diagrams, and speaker notes...[/cyan]"):
+            deck = client.generate_slide_deck(
+                notebook_id,
+                slide_count=count,
+                topic=topic,
+                theme_id=theme,
+                concise_bullets=tight,
+            )
+
+        table = Table(title=f"{deck.title}  [Theme: {deck.theme_id}]", border_style="magenta")
+        table.add_column("#", style="bold cyan", width=4)
+        table.add_column("Layout", style="magenta", width=11)
+        table.add_column("Slide Title", style="bold white")
+        table.add_column("Bullets / Diagram", style="dim")
+
+        for slide in deck.slides:
+            preview = "; ".join(slide.bullets[:2])
+            if slide.diagram and slide.diagram.nodes:
+                preview = f"[Diagram: {len(slide.diagram.nodes)} nodes] " + preview
+            table.add_row(str(slide.index), slide.layout, slide.title, preview)
+        console.print(table)
+
+        if html_out:
+            from pathlib import Path
+            saved_path = client.export_slide_deck_html(deck, output_path=Path(html_out))
+            console.print(f"[green][OK] Exported HTML slides to:[/green] [bold]{saved_path}[/bold]")
+        if pptx_out:
+            from pathlib import Path
+            saved_pptx = client.export_slide_deck_pptx(deck, output_path=Path(pptx_out))
+            console.print(f"[green][OK] Exported PPTX slides to:[/green] [bold]{saved_pptx}[/bold]")
+        if pdf_out:
+            from pathlib import Path
+            saved_pdf = client.export_slide_deck_pdf(deck, output_path=Path(pdf_out))
+            console.print(f"[green][OK] Exported PDF slides to:[/green] [bold]{saved_pdf}[/bold]")
+    except Exception as e:
+        console.print(f"[red]Error generating slide deck: {e}[/red]")
+
+
+@app.command("study-guide")
+def study_guide(
+    notebook_id: str = typer.Argument(..., help="Notebook ID to generate a Studio note for"),
+    kind: str = typer.Option("study_guide", "--kind", "-k", help="One of: study_guide, briefing, faq"),
+    pdf_out: Optional[str] = typer.Option(None, "--pdf", help="Download Study Guide / Briefing as PDF"),
+):
+    """Generates a Study Guide, Executive Briefing, or FAQ from notebook sources."""
+    try:
+        console.print(f"[cyan]Generating {kind.replace('_', ' ')} for notebook '{notebook_id}'...[/cyan]")
+        with console.status("[cyan]Synthesizing grounded Markdown...[/cyan]"):
+            note = client.generate_studio_note(notebook_id, kind=kind)
+        console.print(Panel(Markdown(note.content_markdown), title=note.title, border_style="magenta"))
+        if pdf_out:
+            from pathlib import Path
+            saved_pdf = client.export_studio_note_pdf(note, output_path=Path(pdf_out))
+            console.print(f"[green][OK] Saved PDF to:[/green] [bold]{saved_pdf}[/bold]")
+    except Exception as e:
+        console.print(f"[red]Error generating studio note: {e}[/red]")
+
+
 @app.command("sync")
 def sync_notebook(
     notebook_id: str = typer.Argument(..., help="Google Notebook ID to sync locally")

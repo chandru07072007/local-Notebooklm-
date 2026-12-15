@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import numpy as np
 from local_notebook.config import DB_PATH
-from local_notebook.models import Notebook, Source, Chunk, Podcast, PodcastTurn
+from local_notebook.models import Notebook, Source, Chunk, Podcast, PodcastTurn, SlideDeck, SlideItem, StudioNote
 
 
 class LocalStorage:
@@ -94,6 +94,43 @@ class LocalStorage:
                 CREATE INDEX IF NOT EXISTS idx_chunk_embeddings_nb_model
                 ON chunk_embeddings (notebook_id, model)
             """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS slide_decks (
+                    id TEXT PRIMARY KEY,
+                    notebook_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    topic TEXT DEFAULT '',
+                    theme_id TEXT DEFAULT 'midnight_plum',
+                    brand_label TEXT DEFAULT 'LOCAL NOTEBOOK',
+                    angle_title TEXT DEFAULT '',
+                    slides_json TEXT NOT NULL,
+                    html_path TEXT,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (notebook_id) REFERENCES notebooks (id) ON DELETE CASCADE
+                )
+            """)
+            existing_cols = {
+                row["name"]
+                for row in cursor.execute("PRAGMA table_info(slide_decks)").fetchall()
+            }
+            for col_name, col_def in (
+                ("theme_id", "TEXT DEFAULT 'midnight_plum'"),
+                ("brand_label", "TEXT DEFAULT 'LOCAL NOTEBOOK'"),
+                ("angle_title", "TEXT DEFAULT ''"),
+            ):
+                if col_name not in existing_cols:
+                    cursor.execute(f"ALTER TABLE slide_decks ADD COLUMN {col_name} {col_def}")
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS studio_notes (
+                    id TEXT PRIMARY KEY,
+                    notebook_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    content_markdown TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (notebook_id) REFERENCES notebooks (id) ON DELETE CASCADE
+                )
+            """)
             conn.commit()
 
     # Notebook CRUD
@@ -160,6 +197,17 @@ class LocalStorage:
             conn.commit()
             return cursor.rowcount > 0
 
+    def rename_notebook(self, notebook_id: str, new_title: str) -> bool:
+        """Renames an existing local notebook and updates its timestamp."""
+        now = datetime.utcnow().isoformat()
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "UPDATE notebooks SET title = ?, updated_at = ? WHERE id = ?",
+                (new_title.strip(), now, notebook_id),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
     # Source CRUD
     def add_source(self, notebook_id: str, title: str, source_type: str, raw_text: str, path_or_url: Optional[str] = None) -> Source:
         source_id = str(uuid.uuid4())[:8]
@@ -200,6 +248,34 @@ class LocalStorage:
                 )
                 for row in rows
             ]
+
+    def delete_source(self, source_id: str) -> bool:
+        """Deletes a source and cascades to its chunks and embeddings."""
+        with self._get_connection() as conn:
+            cursor = conn.execute("DELETE FROM sources WHERE id = ?", (source_id,))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def get_source_chunk_stats(self, notebook_id: str, model: str) -> Dict[str, Tuple[int, int]]:
+        """Returns {source_id: (total_chunks, embedded_chunks)} for a notebook."""
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT c.source_id,
+                       COUNT(c.id) AS total_chunks,
+                       COUNT(e.chunk_id) AS embedded_chunks
+                FROM chunks c
+                LEFT JOIN chunk_embeddings e
+                    ON e.chunk_id = c.id AND e.model = ?
+                WHERE c.notebook_id = ?
+                GROUP BY c.source_id
+                """,
+                (model, notebook_id),
+            ).fetchall()
+        return {
+            row["source_id"]: (int(row["total_chunks"]), int(row["embedded_chunks"]))
+            for row in rows
+        }
 
     # Chunks CRUD
     def save_chunks(self, chunks: List[Chunk]):
@@ -267,7 +343,7 @@ class LocalStorage:
 
     # Podcast storage
     def save_podcast(self, podcast: Podcast):
-        podcast_id = str(uuid.uuid4())[:8]
+        podcast_id = podcast.id or str(uuid.uuid4())[:8]
         now = datetime.utcnow().isoformat()
         transcript_json = json.dumps([t.model_dump() for t in podcast.transcript])
         with self._get_connection() as conn:
@@ -277,18 +353,155 @@ class LocalStorage:
                 (podcast_id, podcast.notebook_id, podcast.title, transcript_json, podcast.audio_path, now)
             )
             conn.commit()
+        podcast.id = podcast_id
 
     def get_latest_podcast(self, notebook_id: str) -> Optional[Podcast]:
+        podcasts = self.list_podcasts(notebook_id)
+        return podcasts[0] if podcasts else None
+
+    def list_podcasts(self, notebook_id: str) -> List[Podcast]:
         with self._get_connection() as conn:
-            row = conn.execute("SELECT * FROM podcasts WHERE notebook_id = ? ORDER BY created_at DESC LIMIT 1", (notebook_id,)).fetchone()
-            if not row:
-                return None
+            rows = conn.execute(
+                "SELECT * FROM podcasts WHERE notebook_id = ? ORDER BY created_at DESC",
+                (notebook_id,),
+            ).fetchall()
+        results: List[Podcast] = []
+        for row in rows:
             turns_data = json.loads(row["transcript_json"])
             turns = [PodcastTurn(**t) for t in turns_data]
-            return Podcast(
-                notebook_id=row["notebook_id"],
-                title=row["title"],
-                transcript=turns,
-                audio_path=row["audio_path"],
-                created_at=datetime.fromisoformat(row["created_at"])
+            results.append(
+                Podcast(
+                    id=row["id"],
+                    notebook_id=row["notebook_id"],
+                    title=row["title"],
+                    transcript=turns,
+                    audio_path=row["audio_path"],
+                    created_at=datetime.fromisoformat(row["created_at"]),
+                )
             )
+        return results
+
+    def delete_podcast(self, podcast_id: str) -> bool:
+        with self._get_connection() as conn:
+            cursor = conn.execute("DELETE FROM podcasts WHERE id = ?", (podcast_id,))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    # Slide Deck storage
+    def save_slide_deck(self, deck: SlideDeck) -> SlideDeck:
+        deck_id = deck.id or str(uuid.uuid4())[:8]
+        now = datetime.utcnow().isoformat()
+        slides_json = json.dumps([s.model_dump() for s in deck.slides])
+        with self._get_connection() as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO slide_decks
+                   (id, notebook_id, title, topic, theme_id, brand_label, angle_title, slides_json, html_path, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    deck_id,
+                    deck.notebook_id,
+                    deck.title,
+                    deck.topic,
+                    deck.theme_id,
+                    deck.brand_label,
+                    deck.angle_title,
+                    slides_json,
+                    deck.html_path,
+                    now,
+                ),
+            )
+            conn.commit()
+        return SlideDeck(
+            id=deck_id,
+            notebook_id=deck.notebook_id,
+            title=deck.title,
+            topic=deck.topic,
+            theme_id=deck.theme_id,
+            brand_label=deck.brand_label,
+            angle_title=deck.angle_title,
+            slides=deck.slides,
+            html_path=deck.html_path,
+            created_at=datetime.fromisoformat(now),
+        )
+
+    def list_slide_decks(self, notebook_id: str) -> List[SlideDeck]:
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM slide_decks WHERE notebook_id = ? ORDER BY created_at DESC",
+                (notebook_id,),
+            ).fetchall()
+        decks: List[SlideDeck] = []
+        for row in rows:
+            raw_slides = json.loads(row["slides_json"])
+            slides = [SlideItem(**item) for item in raw_slides]
+            keys = row.keys()
+            decks.append(
+                SlideDeck(
+                    id=row["id"],
+                    notebook_id=row["notebook_id"],
+                    title=row["title"],
+                    topic=row["topic"] or "",
+                    theme_id=row["theme_id"] if "theme_id" in keys and row["theme_id"] else "midnight_plum",
+                    brand_label=row["brand_label"] if "brand_label" in keys and row["brand_label"] else "LOCAL NOTEBOOK",
+                    angle_title=row["angle_title"] if "angle_title" in keys and row["angle_title"] else "",
+                    slides=slides,
+                    html_path=row["html_path"],
+                    created_at=datetime.fromisoformat(row["created_at"]),
+                )
+            )
+        return decks
+
+    def get_latest_slide_deck(self, notebook_id: str) -> Optional[SlideDeck]:
+        decks = self.list_slide_decks(notebook_id)
+        return decks[0] if decks else None
+
+    def delete_slide_deck(self, deck_id: str) -> bool:
+        with self._get_connection() as conn:
+            cursor = conn.execute("DELETE FROM slide_decks WHERE id = ?", (deck_id,))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    # Studio Notes storage (Study Guide / Briefing / FAQ)
+    def save_studio_note(self, note: StudioNote) -> StudioNote:
+        note_id = note.id or str(uuid.uuid4())[:8]
+        now = datetime.utcnow().isoformat()
+        with self._get_connection() as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO studio_notes
+                   (id, notebook_id, kind, title, content_markdown, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (note_id, note.notebook_id, note.kind, note.title, note.content_markdown, now),
+            )
+            conn.commit()
+        return StudioNote(
+            id=note_id,
+            notebook_id=note.notebook_id,
+            kind=note.kind,
+            title=note.title,
+            content_markdown=note.content_markdown,
+            created_at=datetime.fromisoformat(now),
+        )
+
+    def list_studio_notes(self, notebook_id: str) -> List[StudioNote]:
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM studio_notes WHERE notebook_id = ? ORDER BY created_at DESC",
+                (notebook_id,),
+            ).fetchall()
+        return [
+            StudioNote(
+                id=row["id"],
+                notebook_id=row["notebook_id"],
+                kind=row["kind"],
+                title=row["title"],
+                content_markdown=row["content_markdown"],
+                created_at=datetime.fromisoformat(row["created_at"]),
+            )
+            for row in rows
+        ]
+
+    def delete_studio_note(self, note_id: str) -> bool:
+        with self._get_connection() as conn:
+            cursor = conn.execute("DELETE FROM studio_notes WHERE id = ?", (note_id,))
+            conn.commit()
+            return cursor.rowcount > 0

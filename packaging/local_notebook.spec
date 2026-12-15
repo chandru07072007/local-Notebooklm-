@@ -10,6 +10,8 @@ hiddenimports = (
     + collect_submodules("tiktoken_ext")
     + collect_submodules("pygments.lexers")
     + collect_submodules("sklearn.utils")
+    + collect_submodules("reportlab")
+    + collect_submodules("pptx")
     + [
         "markdown_it",
         "mdit_py_plugins",
@@ -18,12 +20,15 @@ hiddenimports = (
         "pydantic",
         "typer",
         "rich",
+        "lxml",
+        "xlsxwriter",
     ]
 )
 
 datas = [
     (str(ROOT / "samples"), "samples"),
     (str(ROOT / "assets"), "assets"),
+    (str(ROOT / "docker-compose.yml"), "."),
 ]
 datas += collect_data_files("llama_index.core")
 datas += collect_data_files("tiktoken")

@@ -110,3 +110,35 @@ def test_embedding_persistence_and_cascade_delete():
         assert storage.list_sources(nb.id) == []
         assert storage.get_chunks_for_notebook(nb.id) == []
         assert storage.get_embeddings_for_notebook(nb.id, "nomic-embed-text") == {}
+
+
+def test_rename_notebook_delete_source_and_chunk_stats():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "manage_test.db"
+        storage = LocalStorage(db_path)
+
+        nb = storage.create_notebook("Old Name")
+        assert storage.rename_notebook(nb.id, "New Name") is True
+        renamed = storage.get_notebook(nb.id)
+        assert renamed is not None
+        assert renamed.title == "New Name"
+
+        s1 = storage.add_source(nb.id, "Doc A", "markdown", "Alpha content.")
+        s2 = storage.add_source(nb.id, "Doc B", "text", "Beta content.")
+        c1 = Chunk(id="c-a1", source_id=s1.id, notebook_id=nb.id, chunk_index=0, text="Alpha", start_char=0, end_char=5, page_number=1)
+        c2 = Chunk(id="c-a2", source_id=s1.id, notebook_id=nb.id, chunk_index=1, text="content", start_char=6, end_char=13, page_number=1)
+        c3 = Chunk(id="c-b1", source_id=s2.id, notebook_id=nb.id, chunk_index=0, text="Beta", start_char=0, end_char=4, page_number=1)
+        storage.save_chunks([c1, c2, c3])
+
+        vec = np.array([1.0, 0.0], dtype=np.float32)
+        storage.save_embeddings([(c1.id, nb.id, "nomic-embed-text", vec)])
+
+        stats = storage.get_source_chunk_stats(nb.id, "nomic-embed-text")
+        assert stats[s1.id] == (2, 1)
+        assert stats[s2.id] == (1, 0)
+
+        assert storage.delete_source(s1.id) is True
+        remaining_sources = storage.list_sources(nb.id)
+        assert [s.id for s in remaining_sources] == [s2.id]
+        assert [c.id for c in storage.get_chunks_for_notebook(nb.id)] == [c3.id]
+        assert storage.get_embeddings_for_notebook(nb.id, "nomic-embed-text") == {}

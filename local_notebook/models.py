@@ -63,9 +63,83 @@ class PodcastTurn(BaseModel):
 
 
 class Podcast(BaseModel):
+    id: Optional[str] = None
     notebook_id: str
     title: str
     transcript: List[PodcastTurn] = Field(default_factory=list)
     audio_path: Optional[str] = None
     duration_seconds: Optional[float] = None
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class DiagramNode(BaseModel):
+    """Single node inside an auto-generated slide flowchart or timeline."""
+    id: str
+    label: str
+    icon: str = "layers"
+    note: str = ""
+
+
+class DiagramEdge(BaseModel):
+    """Directed connection between two diagram nodes."""
+    source: str
+    target: str
+    label: str = ""
+
+
+class SlideDiagram(BaseModel):
+    """Structured flowchart or process diagram attached to a slide."""
+    kind: Literal["none", "flowchart", "timeline", "comparison"] = "none"
+    title: str = ""
+    nodes: List[DiagramNode] = Field(default_factory=list)
+    edges: List[DiagramEdge] = Field(default_factory=list)
+
+
+class StoryboardAngle(BaseModel):
+    """LLM-generated and critiqued narrative angle for slide storyboarding."""
+    id: str
+    title: str
+    audience: str = ""
+    hook: str
+    arc: List[str] = Field(default_factory=list)
+    strength: str = ""
+    risk: str = ""
+    recommended: bool = False
+
+
+class SlideItem(BaseModel):
+    """Single presentation slide generated from notebook sources."""
+    index: int
+    layout: Literal["title", "agenda", "content", "comparison", "diagram", "stat", "takeaways"] = "content"
+    title: str
+    subtitle: str = ""
+    bullets: List[str] = Field(default_factory=list)
+    key_stat: str = ""
+    icon: str = "spark"
+    diagram: Optional[SlideDiagram] = None
+    speaker_notes: str = ""
+    citations: List[str] = Field(default_factory=list)
+
+
+class SlideDeck(BaseModel):
+    """Collection of generated presentation slides grounded in a notebook."""
+    id: str = ""
+    notebook_id: str
+    title: str
+    topic: str = ""
+    theme_id: str = "midnight_plum"
+    brand_label: str = "LOCAL NOTEBOOK"
+    angle_title: str = ""
+    slides: List[SlideItem] = Field(default_factory=list)
+    html_path: Optional[str] = None
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class StudioNote(BaseModel):
+    """Generated Markdown artifact (Study Guide, Executive Briefing, FAQ) saved per notebook."""
+    id: str = ""
+    notebook_id: str
+    kind: Literal["study_guide", "briefing", "faq"]
+    title: str
+    content_markdown: str
     created_at: datetime = Field(default_factory=datetime.utcnow)

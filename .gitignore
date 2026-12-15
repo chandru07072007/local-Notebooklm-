@@ -28,3 +28,7 @@ google_session.json
 # OS metadata
 .DS_Store
 Thumbs.db
+
+# Promo video assets
+promo/
+

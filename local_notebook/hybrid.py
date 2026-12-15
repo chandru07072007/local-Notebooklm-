@@ -1,6 +1,7 @@
 """Hybrid client unifying local and Google backends, with synchronization bridge."""
+from pathlib import Path
 from typing import List, Optional, Literal, Union, Dict, Any, Callable
-from local_notebook.models import Notebook, Source, Answer, ChatTurn, Podcast
+from local_notebook.models import Notebook, Source, Answer, ChatTurn, Podcast, SlideDeck, StoryboardAngle, StudioNote
 from local_notebook.local.engine import LocalEngine
 from local_notebook.google.client import GoogleNotebookLMClient
 from local_notebook.google.auth import GoogleAuthManager
@@ -43,6 +44,16 @@ class HybridClient:
             return self.google.delete_notebook(notebook_id)
         return self.local.delete_notebook(notebook_id)
 
+    def rename_notebook(self, notebook_id: str, new_title: str, backend: Literal["local", "google"] = "local") -> bool:
+        if backend == "google":
+            raise NotImplementedError("Renaming Google notebooks is not supported.")
+        return self.local.rename_notebook(notebook_id, new_title)
+
+    def delete_source(self, source_id: str, backend: Literal["local", "google"] = "local") -> bool:
+        if backend == "google":
+            raise NotImplementedError("Deleting Google sources is not supported.")
+        return self.local.delete_source(source_id)
+
     def add_source(
         self,
         notebook_id: str,
@@ -76,6 +87,93 @@ class HybridClient:
         if backend == "google":
             return self.google.generate_audio_overview(notebook_id)
         return self.local.generate_audio_overview(notebook_id, output_path=output_path)
+
+    def list_podcasts(self, notebook_id: str) -> List[Podcast]:
+        return self.local.list_podcasts(notebook_id)
+
+    def delete_podcast(self, podcast_id: str) -> bool:
+        return self.local.delete_podcast(podcast_id)
+
+    def generate_storyboards(
+        self,
+        notebook_id: str,
+        topic: str = "",
+        on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> List[StoryboardAngle]:
+        return self.local.generate_storyboards(notebook_id, topic=topic, on_progress=on_progress)
+
+    def generate_slide_deck(
+        self,
+        notebook_id: str,
+        slide_count: int = 7,
+        topic: str = "",
+        angle: Optional[StoryboardAngle] = None,
+        theme_id: str = "midnight_plum",
+        brand_label: str = "LOCAL NOTEBOOK",
+        concise_bullets: bool = True,
+        on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> SlideDeck:
+        return self.local.generate_slide_deck(
+            notebook_id=notebook_id,
+            slide_count=slide_count,
+            topic=topic,
+            angle=angle,
+            theme_id=theme_id,
+            brand_label=brand_label,
+            concise_bullets=concise_bullets,
+            on_progress=on_progress,
+        )
+
+    def condense_slide_deck(
+        self,
+        deck: SlideDeck,
+        slide_index: Optional[int] = None,
+        max_words: int = 6,
+    ) -> SlideDeck:
+        return self.local.condense_slide_deck(deck, slide_index=slide_index, max_words=max_words)
+
+    def update_slide_deck_theme(
+        self,
+        deck: SlideDeck,
+        theme_id: str,
+        brand_label: Optional[str] = None,
+    ) -> SlideDeck:
+        return self.local.update_slide_deck_theme(deck, theme_id=theme_id, brand_label=brand_label)
+
+    def list_slide_decks(self, notebook_id: str) -> List[SlideDeck]:
+        return self.local.list_slide_decks(notebook_id)
+
+    def delete_slide_deck(self, deck_id: str) -> bool:
+        return self.local.delete_slide_deck(deck_id)
+
+    def export_slide_deck_html(self, deck: SlideDeck, output_path: Optional[Path] = None) -> Path:
+        return self.local.export_slide_deck_html(deck, output_path=output_path)
+
+    def export_slide_deck_markdown(self, deck: SlideDeck, output_path: Optional[Path] = None) -> Path:
+        return self.local.export_slide_deck_markdown(deck, output_path=output_path)
+
+    def export_slide_deck_pptx(self, deck: SlideDeck, output_path: Optional[Path] = None) -> Path:
+        return self.local.export_slide_deck_pptx(deck, output_path=output_path)
+
+    def export_slide_deck_pdf(self, deck: SlideDeck, output_path: Optional[Path] = None) -> Path:
+        return self.local.export_slide_deck_pdf(deck, output_path=output_path)
+
+    def export_studio_note_pdf(self, note: StudioNote, output_path: Optional[Path] = None) -> Path:
+        return self.local.export_studio_note_pdf(note, output_path=output_path)
+
+    def generate_studio_note(
+        self,
+        notebook_id: str,
+        kind: str = "study_guide",
+        on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> StudioNote:
+        return self.local.generate_studio_note(notebook_id, kind=kind, on_progress=on_progress)
+
+    def list_studio_notes(self, notebook_id: str) -> List[StudioNote]:
+        return self.local.list_studio_notes(notebook_id)
+
+    def delete_studio_note(self, note_id: str) -> bool:
+        return self.local.delete_studio_note(note_id)
 
     def sync_to_local(self, google_notebook_id: str) -> Notebook:
         """Copies metadata and creates a local mirror of a Google Notebook."""

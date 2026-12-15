@@ -7,13 +7,12 @@ import requests
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 from local_notebook.models import Chunk
+from local_notebook import config as app_config
 from local_notebook.config import (
     EMBED_BATCH_SIZE,
     HYBRID_DENSE_WEIGHT,
     HYBRID_SPARSE_WEIGHT,
     MIN_DENSE_MATCH,
-    OLLAMA_BASE_URL,
-    OLLAMA_EMBEDDING_MODEL,
     OLLAMA_EMBED_TIMEOUT,
 )
 
@@ -110,7 +109,7 @@ class VectorStore:
         on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Tuple[Optional[np.ndarray], int]:
         """Loads persisted embeddings and embeds only missing chunks in batches."""
-        model = OLLAMA_EMBEDDING_MODEL
+        model = app_config.get_embedding_model()
 
         if self.storage is not None:
             persisted = self.storage.get_embeddings_for_notebook(notebook_id, model)
@@ -164,8 +163,9 @@ class VectorStore:
         self,
         texts: List[str],
         on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
-        model: str = OLLAMA_EMBEDDING_MODEL,
+        model: Optional[str] = None,
     ) -> Optional[np.ndarray]:
+        model = model or app_config.get_embedding_model()
         if not texts:
             return None
         batch_size = max(1, EMBED_BATCH_SIZE)
@@ -201,11 +201,12 @@ class VectorStore:
                 })
         return np.vstack(batches)
 
-    def _embed(self, texts: List[str]) -> Optional[np.ndarray]:
+    def _embed(self, texts: List[str], model: Optional[str] = None) -> Optional[np.ndarray]:
+        embed_model = model or app_config.get_embedding_model()
         try:
             response = requests.post(
-                f"{OLLAMA_BASE_URL}/api/embed",
-                json={"model": OLLAMA_EMBEDDING_MODEL, "input": texts},
+                f"{app_config.get_ollama_base_url()}/api/embed",
+                json={"model": embed_model, "input": texts},
                 timeout=OLLAMA_EMBED_TIMEOUT,
             )
         except requests.exceptions.RequestException:

@@ -7,11 +7,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from local_notebook.models import Chunk, Citation, Answer, Source, ChatTurn
 from local_notebook.local.vector_store import VectorStore
 from local_notebook.local.llama_retriever import LlamaIndexRetriever
+from local_notebook import config as app_config
 from local_notebook.config import (
-    OLLAMA_BASE_URL,
-    OLLAMA_EMBEDDING_MODEL,
     OLLAMA_TIMEOUT,
-    DEFAULT_LOCAL_MODEL,
     GEMINI_API_KEY,
     OPENAI_API_KEY,
     LOCAL_ONLY,
@@ -71,7 +69,7 @@ class GroundedRAG:
             "type": "step",
             "step": "searching",
             "status": "running",
-            "detail": f"Searching {len(chunks)} chunks (TF-IDF + {OLLAMA_EMBEDDING_MODEL})...",
+            "detail": f"Searching {len(chunks)} chunks (TF-IDF + {app_config.get_embedding_model()})...",
         })
         retrieved: List[Tuple[Chunk, float]] = self.retriever.retrieve(
             retrieval_query, chunks, top_k=top_k
@@ -139,7 +137,7 @@ class GroundedRAG:
             "type": "step",
             "step": "generating",
             "status": "running",
-            "detail": f"Drafting grounded answer with {DEFAULT_LOCAL_MODEL}...",
+            "detail": f"Drafting grounded answer with {app_config.get_local_model()}...",
         })
         token_cb = (lambda delta: self._emit(on_event, {"type": "token", "delta": delta})) if on_event else None
         raw_answer = self._call_llm(system_prompt, user_prompt, history=history, on_token=token_cb)
@@ -201,9 +199,9 @@ class GroundedRAG:
         """Posts a chat completion request to Ollama /api/chat."""
         try:
             resp = requests.post(
-                f"{OLLAMA_BASE_URL}/api/chat",
+                f"{app_config.get_ollama_base_url()}/api/chat",
                 json={
-                    "model": DEFAULT_LOCAL_MODEL,
+                    "model": app_config.get_local_model(),
                     "messages": messages,
                     "stream": False,
                 },
@@ -228,9 +226,9 @@ class GroundedRAG:
         parts: List[str] = []
         try:
             with requests.post(
-                f"{OLLAMA_BASE_URL}/api/chat",
+                f"{app_config.get_ollama_base_url()}/api/chat",
                 json={
-                    "model": DEFAULT_LOCAL_MODEL,
+                    "model": app_config.get_local_model(),
                     "messages": messages,
                     "stream": True,
                 },
