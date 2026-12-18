@@ -1,6 +1,6 @@
 ; Inno Setup 6 installer script for Local Notebook
 #define MyAppName "Local Notebook"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.1.1"
 #define MyAppPublisher "Local Notebook Team"
 #define MyAppExeName "LocalNotebook.exe"
 

@@ -2227,18 +2227,18 @@ class LocalNotebookDesktop(tk.Tk):
     """A modern, keyboard-friendly desktop workspace around HybridClient."""
 
     COLORS = {
-        "canvas": "#F7F5FC",
+        "canvas": "#F1F5FA",
         "surface": "#FFFFFF",
-        "sidebar": "#1A1429",
-        "sidebar_hover": "#261E3B",
-        "sidebar_active": "#2F244A",
-        "sidebar_muted": "#A49AB8",
-        "text": "#171323",
-        "muted": "#6B6478",
-        "border": "#E6E0F0",
-        "primary": "#7C3AED",
-        "primary_dark": "#5B21B6",
-        "accent": "#EC4899",
+        "sidebar": "#FFFFFF",
+        "sidebar_hover": "#F1F5FA",
+        "sidebar_active": "#DEEAFF",
+        "sidebar_muted": "#52647F",
+        "text": "#18243A",
+        "muted": "#52647F",
+        "border": "#D9E2EF",
+        "primary": "#2859CA",
+        "primary_dark": "#1B419E",
+        "accent": "#C05621",
         "success": "#15803D",
         "warning": "#B45309",
         "danger": "#DC2626",
@@ -2266,19 +2266,29 @@ class LocalNotebookDesktop(tk.Tk):
         self._indexing_active = False
         self._indexing_text = ""
         self._has_placeholder = False
-        self._placeholder_text = "Ask a question about your sources... (Enter to ask, Shift+Enter for new line)"
+        self._placeholder_text = "Ask about your sources…"
         self._active_source_count = 0
 
         self.title("Local Notebook")
-        self.geometry("1360x830")
-        self.minsize(980, 660)
+        self.geometry(f"{min(1440, self.winfo_screenwidth()-48)}x{min(880, self.winfo_screenheight()-100)}")
+        self.minsize(900, 600)
         self.configure(bg=self.COLORS["canvas"])
         _apply_window_icon(self)
         self._configure_theme()
         self._build_layout()
         self.bind("<Control-n>", lambda _e: self._create_notebook())
+        self.bind("<Control-k>", lambda _e: self.question_entry.focus_set())
+        self.question_entry.bind("<FocusIn>", lambda _e: self._hide_notebooks(), add="+")
+        self.bind("<Control-f>", lambda _e: self._show_notebooks())
+        self.bind("<Escape>", lambda _e: self._hide_notebooks())
+        self.bind("<Button-1>", self._dismiss_notebooks)
+        self.bind("<MouseWheel>", self._scroll_panel)
         self._refresh_notebooks()
-        self.after(200, self._run_startup_check_async)
+        self._startup_timer = self.after(200, self._run_startup_check_async)
+
+    def destroy(self) -> None:
+        self.after_cancel(self._startup_timer)
+        super().destroy()
 
     def _configure_theme(self) -> None:
         style = ttk.Style(self)
@@ -2288,7 +2298,7 @@ class LocalNotebookDesktop(tk.Tk):
             background=self.COLORS["primary"],
             foreground="#FFFFFF",
             borderwidth=0,
-            padding=(14, 8),
+            width=0, padding=(14, 8),
             font=("Segoe UI", 10, "bold"),
         )
         style.map("App.TButton", background=[("active", self.COLORS["primary_dark"])])
@@ -2297,72 +2307,95 @@ class LocalNotebookDesktop(tk.Tk):
             background=self.COLORS["surface"],
             foreground=self.COLORS["text"],
             bordercolor=self.COLORS["border"],
-            padding=(11, 6),
+            width=0, padding=(11, 6),
             font=("Segoe UI", 9),
         )
-        style.map("Secondary.TButton", background=[("active", "#F3EEFF")])
+        style.map("Secondary.TButton", background=[("active", "#EBF1FF")])
+        style.configure("Menu.TButton", background=self.COLORS["canvas"], foreground=self.COLORS["text"],
+                        width=0, borderwidth=0, padding=(6, 4), font=("Segoe UI", 11, "bold"))
+        style.map("Menu.TButton", background=[("active", "#DFE9F9")])
         style.configure(
             "Index.Horizontal.TProgressbar",
-            troughcolor="#EDE9FE",
+            troughcolor="#ECEBFF",
             background=self.COLORS["primary"],
-            bordercolor="#EDE9FE",
+            bordercolor="#ECEBFF",
             lightcolor=self.COLORS["primary"],
             darkcolor=self.COLORS["primary"],
         )
 
+    @staticmethod
+    def _panel_scrollbar(canvas: tk.Canvas) -> None:
+        bar = ttk.Scrollbar(canvas.master, orient="vertical", command=canvas.yview)
+
+        def update(first: str, last: str) -> None:
+            if float(first) <= 0 and float(last) >= 1:
+                bar.pack_forget()
+            elif not bar.winfo_manager():
+                bar.pack(side="right", fill="y", before=canvas)
+            bar.set(first, last)
+
+        canvas.configure(yscrollcommand=update)
+
+    def _scroll_panel(self, event: Any) -> None:
+        widget = self.winfo_containing(event.x_root, event.y_root)
+        while widget and widget is not self:
+            if widget in (self.notebook_canvas, self.source_canvas, self.studio_canvas):
+                if widget.yview() != (0.0, 1.0):
+                    widget.yview_scroll(-1 if event.delta > 0 else 1, "units")
+                return
+            widget = widget.master
+
+    def _show_notebooks(self) -> None:
+        top = self.content.winfo_rooty() - self.winfo_rooty()
+        self.sidebar.place(x=14, y=top, width=276, relheight=1, height=-top-12)
+        self.sidebar.lift()
+        self.search_entry.focus_set()
+
+    def _hide_notebooks(self) -> None:
+        if self.sidebar.winfo_manager():
+            self.sidebar.place_forget()
+            if self.focus_get() is not self.question_entry:
+                self.library_button.focus_set()
+
+    def _toggle_notebooks(self) -> None:
+        if self.sidebar.winfo_manager():
+            self._hide_notebooks()
+        else:
+            self._show_notebooks()
+
+    def _dismiss_notebooks(self, event: Any) -> None:
+        if event.widget is self.library_button:
+            return
+        widget = event.widget
+        while widget is not None:
+            if widget is self.sidebar:
+                return
+            widget = getattr(widget, "master", None)
+        self._hide_notebooks()
+
     def _build_layout(self) -> None:
-        self.sidebar = tk.Frame(self, bg=self.COLORS["sidebar"], width=255)
-        self.sidebar.pack(side="left", fill="y")
-        self.sidebar.pack_propagate(False)
-
-        brand = tk.Frame(self.sidebar, bg=self.COLORS["sidebar"])
-        brand.pack(fill="x", padx=20, pady=(22, 18))
-        tk.Label(
-            brand,
-            text="◫  LOCAL NOTEBOOK",
-            bg=self.COLORS["sidebar"],
-            fg="#FFFFFF",
-            font=("Segoe UI", 11, "bold"),
-        ).pack(anchor="w")
-        tk.Label(
-            brand,
-            text="Private grounded research",
-            bg=self.COLORS["sidebar"],
-            fg=self.COLORS["sidebar_muted"],
-            font=("Segoe UI", 9),
-        ).pack(anchor="w", pady=(3, 0))
-
-        new_nb_btn = tk.Frame(self.sidebar, bg=self.COLORS["primary"], cursor="hand2")
-        new_nb_btn.pack(fill="x", padx=16, pady=(0, 18))
-        new_lbl = tk.Label(
-            new_nb_btn,
-            text="+  New Notebook",
-            bg=self.COLORS["primary"],
-            fg="#FFFFFF",
-            font=("Segoe UI", 10, "bold"),
-            pady=9,
-        )
-        new_lbl.pack(side="left", padx=(14, 0))
-        shortcut_lbl = tk.Label(
-            new_nb_btn,
-            text="Ctrl+N",
-            bg=self.COLORS["primary"],
-            fg="#DDD6FE",
-            font=("Segoe UI", 8),
-            pady=9,
-        )
-        shortcut_lbl.pack(side="right", padx=(0, 12))
-        for w in (new_nb_btn, new_lbl, shortcut_lbl):
-            w.bind("<Button-1>", lambda _e: self._create_notebook())
-
-        tk.Label(
-            self.sidebar,
-            text="NOTEBOOKS",
-            bg=self.COLORS["sidebar"],
-            fg=self.COLORS["sidebar_muted"],
-            font=("Segoe UI", 8, "bold"),
-        ).pack(anchor="w", padx=20, pady=(0, 6))
-
+        c = self.COLORS
+        self.sidebar = tk.Frame(self, bg=c["sidebar"], highlightthickness=1,
+                                highlightbackground=c["border"], pady=14)
+        ttk.Button(self.sidebar, text="+   New notebook", style="App.TButton",
+                   command=self._create_notebook).pack(fill="x", padx=14)
+        tk.Label(self.sidebar, text="NOTEBOOKS", bg=c["sidebar"], fg=c["sidebar_muted"],
+                 font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=16, pady=(24, 8))
+        search = tk.Frame(self.sidebar, bg=c["sidebar_hover"], padx=8, pady=6,
+                          highlightthickness=1, highlightbackground=c["sidebar_active"])
+        search.pack(fill="x", padx=14, pady=(0, 8))
+        tk.Label(search, text="Find", bg=c["sidebar_hover"], fg=c["sidebar_muted"],
+                 font=("Segoe UI", 9)).pack(side="left")
+        self.search = tk.StringVar()
+        self.search_entry = tk.Entry(search, textvariable=self.search, width=1, relief="flat",
+                                     bg=c["sidebar_hover"], fg=c["text"], insertbackground=c["text"],
+                                     font=("Segoe UI", 10))
+        self.search_entry.pack(side="left", fill="x", expand=True, padx=4)
+        tk.Button(search, text="×", command=lambda: self.search.set(""), bg=c["sidebar_hover"],
+                  fg=c["sidebar_muted"], bd=0, font=("Segoe UI", 10), cursor="hand2",
+                  activebackground=c["sidebar_active"], activeforeground=c["text"]).pack(side="right")
+        self.search_entry.bind("<Escape>", lambda _e: self.search.set(""))
+        self.search.trace_add("write", self._filter_notebooks)
         nb_scroll_wrap = tk.Frame(self.sidebar, bg=self.COLORS["sidebar"])
         nb_scroll_wrap.pack(fill="both", expand=True, padx=10)
         self.notebook_canvas = tk.Canvas(
@@ -2372,6 +2405,7 @@ class LocalNotebookDesktop(tk.Tk):
             bd=0,
         )
         self.notebook_canvas.pack(side="left", fill="both", expand=True)
+        self._panel_scrollbar(self.notebook_canvas)
         self.notebook_rows_frame = tk.Frame(self.notebook_canvas, bg=self.COLORS["sidebar"])
         self._nb_canvas_window = self.notebook_canvas.create_window(
             (0, 0), window=self.notebook_rows_frame, anchor="nw"
@@ -2385,140 +2419,58 @@ class LocalNotebookDesktop(tk.Tk):
             lambda e: self.notebook_canvas.itemconfigure(self._nb_canvas_window, width=e.width),
         )
 
-        footer = tk.Frame(self.sidebar, bg=self.COLORS["sidebar"])
-        footer.pack(fill="x", padx=20, pady=16)
-        tk.Label(
-            footer,
-            text="LOCAL  •  PRIVATE  •  GROUNDED",
-            bg=self.COLORS["sidebar"],
-            fg=self.COLORS["sidebar_muted"],
-            font=("Segoe UI", 8),
-        ).pack(anchor="w")
-
         self.main = tk.Frame(self, bg=self.COLORS["canvas"])
         self.main.pack(side="left", fill="both", expand=True)
         self._build_header()
         self._build_content()
 
     def _build_header(self) -> None:
-        header = tk.Frame(self.main, bg=self.COLORS["canvas"])
-        header.pack(fill="x", padx=28, pady=(20, 12))
+        c = self.COLORS
+        header = tk.Frame(self.main, bg=c["canvas"])
+        header.pack(fill="x", padx=16, pady=16)
+        self.library_button = ttk.Button(header, text="☰   Notebooks", style="Menu.TButton",
+                                         command=self._toggle_notebooks)
+        self.library_button.pack(side="left")
+        tk.Label(header, text="/", font=("Segoe UI", 14), bg=c["canvas"],
+                 fg="#8799B6").pack(side="left", padx=9)
 
-        left_block = tk.Frame(header, bg=self.COLORS["canvas"])
-        left_block.pack(side="left", fill="x", expand=True)
-
-        title_row = tk.Frame(left_block, bg=self.COLORS["canvas"])
-        title_row.pack(anchor="w")
-
-        self.title_label = tk.Label(
-            title_row,
-            text="Select a notebook",
-            bg=self.COLORS["canvas"],
-            fg=self.COLORS["text"],
-            font=("Segoe UI", 21, "bold"),
-        )
-        self.title_label.pack(side="left")
-
-        self.rename_nb_btn = tk.Label(
-            title_row,
-            text="✎",
-            bg=self.COLORS["canvas"],
-            fg=self.COLORS["muted"],
-            font=("Segoe UI", 12),
-            padx=8,
-            cursor="hand2",
-        )
-        self.rename_nb_btn.pack(side="left", padx=(6, 0))
-        self.rename_nb_btn.bind("<Button-1>", lambda _e: self._rename_selected_notebook())
-
-        self.delete_nb_btn = tk.Label(
-            title_row,
-            text="🗑 Delete",
-            bg="#FEE2E2",
-            fg=self.COLORS["danger"],
-            font=("Segoe UI", 8, "bold"),
-            padx=8,
-            pady=3,
-            cursor="hand2",
-        )
-        self.delete_nb_btn.pack(side="left", padx=(6, 0))
-        self.delete_nb_btn.bind("<Button-1>", lambda _e: self._delete_selected_notebook())
-
-        self.breadcrumb_label = tk.Label(
-            left_block,
-            text="Local Notebooks",
-            bg=self.COLORS["canvas"],
-            fg=self.COLORS["muted"],
-            font=("Segoe UI", 9),
-        )
-        self.breadcrumb_label.pack(anchor="w", pady=(2, 0))
-
-        right_col = tk.Frame(header, bg=self.COLORS["canvas"])
-        right_col.pack(side="right", anchor="ne")
-
-        pills_row = tk.Frame(right_col, bg=self.COLORS["canvas"])
-        pills_row.pack(anchor="e")
-
-        self.ollama_pill = tk.Label(
-            pills_row,
-            text="Checking Ollama...",
-            bg="#F3F4F6",
-            fg=self.COLORS["muted"],
-            padx=10,
-            pady=4,
-            font=("Segoe UI", 8, "bold"),
-            cursor="hand2",
-        )
-        self.ollama_pill.pack(side="left", padx=(0, 8))
+        self.setup_button = ttk.Button(header, text="Settings", style="Secondary.TButton",
+                                       width=9, command=self._open_setup_dialog)
+        self.setup_button.pack(side="right")
+        self.studio_toggle_btn = ttk.Button(header, text="Hide Studio", style="Secondary.TButton",
+                                             command=self._toggle_studio_panel)
+        self.studio_toggle_btn.pack(side="right", padx=10)
+        self.ollama_pill = tk.Label(header, text="Checking Ollama…", bg=c["canvas"],
+                                    fg=c["muted"], font=("Segoe UI", 9), padx=10,
+                                    pady=5, cursor="hand2")
+        self.ollama_pill.pack(side="right", padx=4)
         self.ollama_pill.bind("<Button-1>", lambda _e: self._open_setup_dialog())
-
-        self.studio_toggle_btn = ttk.Button(
-            pills_row,
-            text="◫ Studio",
-            style="Secondary.TButton",
-            command=self._toggle_studio_panel,
-        )
-        self.studio_toggle_btn.pack(side="left", padx=(0, 8))
-
-        self.setup_button = ttk.Button(
-            pills_row,
-            text="⚙ System Setup",
-            style="Secondary.TButton",
-            command=self._open_setup_dialog,
-        )
-        self.setup_button.pack(side="left", padx=(0, 8))
-
-        self.backend_label = tk.Label(
-            pills_row,
-            text="LOCAL",
-            bg="#EDE9FE",
-            fg=self.COLORS["primary_dark"],
-            padx=9,
-            pady=4,
-            font=("Segoe UI", 8, "bold"),
-        )
-        self.backend_label.pack(side="left")
-
-        action_row = tk.Frame(right_col, bg=self.COLORS["canvas"])
-        action_row.pack(anchor="e", pady=(6, 0))
-
-        self.clear_chat_button = ttk.Button(
-            action_row,
-            text="🗑 Clear chat",
-            style="Secondary.TButton",
-            command=self._clear_chat,
-        )
-        self.clear_chat_button.pack(side="right")
+        self.backend_label = tk.Label(header, text="LOCAL", bg=c["canvas"], fg=c["muted"],
+                                      font=("Segoe UI", 8, "bold"), padx=10)
+        self.backend_label.pack(side="right")
+        self.notebook_menu = ttk.Button(header, text="•••", style="Menu.TButton")
+        menu = tk.Menu(self.notebook_menu, tearoff=False)
+        menu.add_command(label="Rename notebook", command=self._rename_selected_notebook)
+        menu.add_separator()
+        menu.add_command(label="Delete notebook…", command=self._delete_selected_notebook,
+                         foreground=c["danger"])
+        self.notebook_menu.configure(command=lambda: menu.tk_popup(
+            self.notebook_menu.winfo_rootx(),
+            self.notebook_menu.winfo_rooty() + self.notebook_menu.winfo_height()))
+        self.notebook_menu.pack(side="right")
+        self.title_label = tk.Label(header, bg=c["canvas"], fg=c["text"], anchor="w",
+                                    font=("Segoe UI", 14))
+        self.title_label.pack(side="left", fill="x", expand=True)
 
     def _build_content(self) -> None:
         body = tk.Frame(self.main, bg=self.COLORS["canvas"])
-        body.pack(fill="both", expand=True, padx=28, pady=(0, 22))
+        body.pack(fill="both", expand=True, padx=14, pady=(0, 12))
 
         # Live indexing banner (hidden when idle so workspace stays clean)
         self.index_banner = tk.Frame(
             body,
-            bg="#F5F3FF",
-            highlightbackground="#DDD6FE",
+            bg="#F0F5FF",
+            highlightbackground="#C6D8FF",
             highlightthickness=1,
             padx=14,
             pady=8,
@@ -2526,7 +2478,7 @@ class LocalNotebookDesktop(tk.Tk):
         self.index_stage_label = tk.Label(
             self.index_banner,
             text="Indexing...",
-            bg="#F5F3FF",
+            bg="#F0F5FF",
             fg=self.COLORS["primary_dark"],
             font=("Segoe UI", 9, "bold"),
             anchor="w",
@@ -2550,8 +2502,8 @@ class LocalNotebookDesktop(tk.Tk):
             highlightbackground=self.COLORS["border"],
             highlightthickness=1,
         )
-        source_card.pack(side="left", fill="both", expand=False)
-        source_card.configure(width=270)
+        self.source_card = source_card
+        source_card.configure(width=246)
         source_card.pack_propagate(False)
 
         src_hdr = tk.Frame(source_card, bg=self.COLORS["surface"])
@@ -2577,22 +2529,25 @@ class LocalNotebookDesktop(tk.Tk):
         )
         self.source_count_label.pack(anchor="w")
 
-        src_btns = tk.Frame(src_hdr, bg=self.COLORS["surface"])
-        src_btns.pack(side="right", anchor="n")
+        src_btns = tk.Frame(source_card, bg=self.COLORS["surface"])
+        src_btns.pack(fill="x", padx=14, pady=(0, 12))
         self.add_source_button = ttk.Button(
             src_btns,
-            text="+ File",
-            style="Secondary.TButton",
+            text="+ Add file",
+            style="App.TButton",
             command=self._add_source,
         )
-        self.add_source_button.pack(side="left")
+        src_btns.columnconfigure((0, 1), weight=1, uniform="source")
+        self.add_source_button.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
         self.add_url_button = ttk.Button(
             src_btns,
-            text="+ URL",
+            text="+ Add URL",
             style="Secondary.TButton",
             command=self._add_url_source,
         )
-        self.add_url_button.pack(side="left", padx=(4, 0))
+        self.add_url_button.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
+        tk.Label(source_card, text="PDF, Markdown, TXT or web links", fg=self.COLORS["muted"],
+                 bg="white", font=("Segoe UI", 9)).pack(side="bottom", pady=12)
 
         tk.Frame(source_card, bg=self.COLORS["border"], height=1).pack(fill="x")
 
@@ -2604,10 +2559,8 @@ class LocalNotebookDesktop(tk.Tk):
             highlightthickness=0,
             bd=0,
         )
-        src_scrollbar = ttk.Scrollbar(src_scroll_wrap, orient="vertical", command=self.source_canvas.yview)
-        self.source_canvas.configure(yscrollcommand=src_scrollbar.set)
-        src_scrollbar.pack(side="right", fill="y")
         self.source_canvas.pack(side="left", fill="both", expand=True)
+        self._panel_scrollbar(self.source_canvas)
 
         self.source_cards_frame = tk.Frame(self.source_canvas, bg=self.COLORS["surface"])
         self._src_canvas_window = self.source_canvas.create_window(
@@ -2622,27 +2575,6 @@ class LocalNotebookDesktop(tk.Tk):
             lambda e: self.source_canvas.itemconfigure(self._src_canvas_window, width=e.width),
         )
 
-        upload_box = tk.Frame(
-            source_card,
-            bg="#FAF8FF",
-            highlightbackground="#D8CFF0",
-            highlightthickness=1,
-            cursor="hand2",
-        )
-        upload_box.pack(fill="x", padx=12, pady=(0, 12))
-        upload_lbl = tk.Label(
-            upload_box,
-            text="+  Click to upload PDF, Markdown, or TXT",
-            bg="#FAF8FF",
-            fg=self.COLORS["muted"],
-            font=("Segoe UI", 9),
-            pady=11,
-            cursor="hand2",
-        )
-        upload_lbl.pack(fill="x")
-        for w in (upload_box, upload_lbl):
-            w.bind("<Button-1>", lambda _e: self._add_source())
-
         # Center Ask & Grounded Chat Card
         self.chat_card = tk.Frame(
             self.content,
@@ -2651,25 +2583,28 @@ class LocalNotebookDesktop(tk.Tk):
             highlightthickness=1,
         )
         chat_card = self.chat_card
-        chat_card.pack(side="left", fill="both", expand=True, padx=(14, 0))
+        chat_card.pack(side="left", fill="both", expand=True)
 
         chat_header = tk.Frame(chat_card, bg=self.COLORS["surface"])
         chat_header.pack(fill="x", padx=20, pady=(14, 10))
         tk.Label(
             chat_header,
-            text="Ask your notebook",
+            text="Chat",
             bg=self.COLORS["surface"],
             fg=self.COLORS["text"],
             font=("Segoe UI", 12, "bold"),
         ).pack(side="left")
         self.chat_status_label = tk.Label(
             chat_header,
-            text="Grounded answers with citations",
+            text="",
             bg=self.COLORS["surface"],
             fg=self.COLORS["muted"],
             font=("Segoe UI", 9),
         )
-        self.chat_status_label.pack(side="right", pady=2)
+        self.clear_chat_button = ttk.Button(chat_header, text="Clear chat", style="Secondary.TButton",
+                                            command=self._clear_chat)
+        self.clear_chat_button.pack(side="right")
+        self.chat_status_label.pack(side="left", fill="x", expand=True, padx=8)
 
         tk.Frame(chat_card, bg=self.COLORS["border"], height=1).pack(fill="x")
 
@@ -2679,41 +2614,22 @@ class LocalNotebookDesktop(tk.Tk):
         # Welcome / Suggested Prompts state
         self.welcome_frame = tk.Frame(self.chat_stage, bg=self.COLORS["surface"])
         welcome_inner = tk.Frame(self.welcome_frame, bg=self.COLORS["surface"])
-        welcome_inner.place(relx=0.5, rely=0.48, anchor="center")
-
-        tk.Label(
-            welcome_inner,
-            text="✨ 📖",
-            bg=self.COLORS["surface"],
-            fg=self.COLORS["primary"],
-            font=("Segoe UI", 26),
-        ).pack(pady=(0, 8))
-        self.welcome_title_lbl = tk.Label(
-            welcome_inner,
-            text="Select a notebook",
-            bg=self.COLORS["surface"],
-            fg=self.COLORS["text"],
-            font=("Segoe UI", 16, "bold"),
-        )
-        self.welcome_title_lbl.pack()
-        self.welcome_sub_lbl = tk.Label(
-            welcome_inner,
-            text="Ask a question about your indexed sources.\nGrounded answers, reasoning, and citations will appear here.",
-            bg=self.COLORS["surface"],
-            fg=self.COLORS["muted"],
-            font=("Segoe UI", 10),
-            justify="center",
-        )
-        self.welcome_sub_lbl.pack(pady=(6, 18))
-        tk.Label(
-            welcome_inner,
-            text="SUGGESTED PROMPTS",
-            bg=self.COLORS["surface"],
-            fg=self.COLORS["muted"],
-            font=("Segoe UI", 8, "bold"),
-        ).pack(pady=(0, 8))
-        self.prompts_grid = tk.Frame(welcome_inner, bg=self.COLORS["surface"])
+        welcome_inner.place(relx=.5, rely=.50, anchor="center", relwidth=.88)
+        layers = tk.Canvas(welcome_inner, width=68, height=52, highlightthickness=0, bg="white")
+        layers.pack(pady=(0, 24))
+        for y, color in [(1, "#B9D5FF"), (11, "#719DF8"), (21, self.COLORS["primary"])]:
+            layers.create_polygon(0, y+15, 34, y, 68, y+15, 34, y+30,
+                                  fill=color, outline="white", width=2)
+        self.welcome_title_lbl = tk.Label(welcome_inner, bg="white", fg=self.COLORS["text"],
+                                          font=("Segoe UI", 18, "bold"))
+        self.welcome_title_lbl.pack(fill="x")
+        self.welcome_sub_lbl = tk.Label(welcome_inner, bg="white", fg=self.COLORS["muted"],
+                                        font=("Segoe UI", 10), justify="center")
+        self.welcome_sub_lbl.pack(pady=(9, 18))
+        self.prompts_grid = tk.Frame(welcome_inner, bg="white")
         self.prompts_grid.pack()
+        welcome_inner.bind("<Configure>", lambda e: self.welcome_sub_lbl.configure(
+            wraplength=max(120, e.width - 10)))
 
         # Transcript frame (swapped in automatically once a turn starts)
         self.transcript_frame = tk.Frame(self.chat_stage, bg=self.COLORS["surface"])
@@ -2748,19 +2664,9 @@ class LocalNotebookDesktop(tk.Tk):
             pady=8,
         )
         composer_outer.pack(fill="x", padx=18, pady=(4, 14))
-
-        attach_btn = tk.Label(
-            composer_outer,
-            text="📎",
-            bg="#FFFFFF",
-            fg=self.COLORS["muted"],
-            font=("Segoe UI", 12),
-            padx=4,
-            cursor="hand2",
-        )
-        attach_btn.pack(side="left", anchor="s", pady=4)
-        attach_btn.bind("<Button-1>", lambda _e: self._add_source())
-
+        tk.Button(composer_outer, text="＋", bg="white", fg=self.COLORS["muted"],
+                  activebackground="#EBF1FF", relief="flat", bd=0, cursor="hand2",
+                  command=self._add_source).pack(side="left", anchor="s")
         self.question_entry = tk.Text(
             composer_outer,
             bg="#FFFFFF",
@@ -2772,21 +2678,70 @@ class LocalNotebookDesktop(tk.Tk):
             padx=8,
             pady=4,
         )
+        self.question_entry.configure(width=1, insertbackground=self.COLORS["primary"])
         self.question_entry.pack(side="left", fill="x", expand=True)
-        self.question_entry.bind("<FocusIn>", self._clear_placeholder)
-        self.question_entry.bind("<FocusOut>", self._restore_placeholder)
+        for event, color in (("<FocusIn>", "primary"), ("<FocusOut>", "border")):
+            self.question_entry.bind(event, lambda _e, key=color: composer_outer.configure(
+                highlightbackground=self.COLORS[key]))
+        self.question_entry.bind("<FocusIn>", self._clear_placeholder, add="+")
+        self.question_entry.bind("<FocusOut>", self._restore_placeholder, add="+")
         self.question_entry.bind("<Return>", self._on_composer_enter)
         self.question_entry.bind("<Shift-Return>", lambda _e: None)
 
         self.ask_button = ttk.Button(
             composer_outer,
-            text="↑ Ask",
+            text="Ask  ↑",
             style="App.TButton",
             command=self._ask_question,
         )
         self.ask_button.pack(side="right", anchor="s", padx=(8, 0))
         self._set_placeholder()
         self._build_studio_panel()
+        self._compact = False
+        self._layout_panels()
+        self.content.bind("<Configure>", self._resize_workspace)
+
+    @staticmethod
+    def _studio_tile(parent: tk.Frame, index: int, label: str, bg: str, fg: str,
+                     command: Callable[[], None]) -> None:
+        tile = tk.Canvas(parent, width=1, height=82, bg="white", highlightthickness=0,
+                         cursor="hand2", takefocus=True)
+        tile.grid(row=index // 2, column=index % 2, sticky="ew", padx=4, pady=4)
+
+        def draw(_event: Any) -> None:
+            w, h = tile.winfo_width(), tile.winfo_height()
+            tile.delete("all")
+            tile.create_polygon(2, 9, 2, 2, 9, 2, w-9, 2, w-2, 2, w-2, 9,
+                                w-2, h-9, w-2, h-2, w-9, h-2, 9, h-2, 2, h-2, 2, h-9,
+                                smooth=True, fill=bg, outline=bg, width=2, tags="box")
+            if index == 0:
+                tile.create_rectangle(13, 16, 31, 27, outline=fg, width=1.5)
+                tile.create_line(22, 27, 22, 30, fill=fg)
+                tile.create_line(18, 30, 26, 30, fill=fg)
+            elif index == 1:
+                tile.create_arc(13, 14, 29, 31, start=0, extent=180, style="arc", outline=fg, width=1.5)
+                for x in (13, 26):
+                    tile.create_rectangle(x, 22, x+3, 29, outline=fg)
+            elif index == 2:
+                tile.create_rectangle(14, 14, 29, 33, outline=fg, width=1.5)
+                tile.create_rectangle(17, 18, 26, 21, outline=fg)
+                tile.create_line(14, 29, 29, 29, fill=fg)
+            else:
+                tile.create_polygon(14, 17, 17, 14, 28, 14, 28, 30, 25, 33, 14, 33,
+                                    fill="", outline=fg, width=1.5)
+            tile.create_text(w-18, 23, text="↗", fill=fg, font=("Segoe UI", 10))
+            tile.create_text(12, h-24, text=label, anchor="w", fill=fg,
+                             font=("Segoe UI", 10 if w >= 132 else 9, "bold"))
+
+        def highlight(event: Any) -> None:
+            active = tile.focus_get() is tile or event.type == tk.EventType.Enter
+            tile.itemconfigure("box", outline=fg if active else bg)
+
+        tile.bind("<Configure>", draw)
+        for event in ("<Enter>", "<Leave>", "<FocusIn>", "<FocusOut>"):
+            tile.bind(event, highlight)
+        for event in ("<Button-1>", "<Return>", "<space>"):
+            tile.bind(event, lambda _e: command())
 
     def _build_studio_panel(self) -> None:
         self.studio_card = tk.Frame(
@@ -2794,9 +2749,8 @@ class LocalNotebookDesktop(tk.Tk):
             bg=self.COLORS["surface"],
             highlightbackground=self.COLORS["border"],
             highlightthickness=1,
-            width=300,
+            width=260,
         )
-        self.studio_card.pack(side="right", fill="both", expand=False, padx=(14, 0), before=self.chat_card)
         self.studio_card.pack_propagate(False)
 
         studio_hdr = tk.Frame(self.studio_card, bg=self.COLORS["surface"])
@@ -2805,66 +2759,29 @@ class LocalNotebookDesktop(tk.Tk):
         title_col.pack(side="left")
         tk.Label(
             title_col,
-            text="AI Studio",
+            text="Studio",
             bg=self.COLORS["surface"],
             fg=self.COLORS["text"],
             font=("Segoe UI", 11, "bold"),
             anchor="w",
         ).pack(anchor="w")
-        tk.Label(
-            title_col,
-            text="Slide decks, audio & study tools",
-            bg=self.COLORS["surface"],
-            fg=self.COLORS["muted"],
-            font=("Segoe UI", 8),
-            anchor="w",
-        ).pack(anchor="w")
-        tk.Label(
-            studio_hdr,
-            text="SIDE DECK",
-            bg="#EDE9FE",
-            fg=self.COLORS["primary_dark"],
-            font=("Segoe UI", 7, "bold"),
-            padx=7,
-            pady=2,
-        ).pack(side="right", anchor="n")
-
-        tk.Frame(self.studio_card, bg=self.COLORS["border"], height=1).pack(fill="x")
-
-        actions_grid = tk.Frame(self.studio_card, bg=self.COLORS["surface"], padx=12, pady=12)
-        actions_grid.pack(fill="x")
-        actions_grid.columnconfigure(0, weight=1)
-        actions_grid.columnconfigure(1, weight=1)
-
+        actions = tk.Frame(self.studio_card, bg="white")
+        actions.pack(fill="x", padx=10, pady=(0, 14))
+        actions.columnconfigure((0, 1), weight=1, uniform="tile")
         tiles = [
-            ("🎞  Slide Deck", "Visual slides + notes", "#F3EEFF", self.COLORS["primary_dark"], self._start_slide_deck_flow, 0, 0),
-            ("🎙  Audio Overview", "Two-host podcast", "#ECFDF5", "#047857", self._start_audio_overview_flow, 0, 1),
-            ("📘  Study Guide", "Concepts & review", "#EFF6FF", "#1D4ED8", lambda: self._start_studio_note_flow("study_guide"), 1, 0),
-            ("⚡  Briefing", "Executive summary", "#FFFBEB", "#B45309", lambda: self._start_studio_note_flow("briefing"), 1, 1),
+            ("Slide deck", "#E7E4FF", "#40358A", self._start_slide_deck_flow),
+            ("Audio overview", "#DEEBFF", "#204F94", self._start_audio_overview_flow),
+            ("Study guide", "#D8F4EA", "#0C6256", lambda: self._start_studio_note_flow("study_guide")),
+            ("Briefing", "#FFEBCF", "#90430F", lambda: self._start_studio_note_flow("briefing")),
         ]
-        for label, sub, bg, fg, cmd, r, c in tiles:
-            tile = tk.Frame(
-                actions_grid,
-                bg=bg,
-                highlightbackground=self.COLORS["border"],
-                highlightthickness=1,
-                padx=8,
-                pady=8,
-                cursor="hand2",
-            )
-            tile.grid(row=r, column=c, padx=3, pady=3, sticky="ew")
-            t1 = tk.Label(tile, text=label, bg=bg, fg=fg, font=("Segoe UI", 9, "bold"), anchor="w", cursor="hand2")
-            t1.pack(fill="x")
-            t2 = tk.Label(tile, text=sub, bg=bg, fg=self.COLORS["muted"], font=("Segoe UI", 7), anchor="w", cursor="hand2")
-            t2.pack(fill="x")
-            for w in (tile, t1, t2):
-                w.bind("<Button-1>", lambda _e, fn=cmd: fn())
+        for index, (label, bg, fg, command) in enumerate(tiles):
+            self._studio_tile(actions, index, label, bg, fg, command)
 
         # Live Studio generation banner (packed dynamically during generation)
         self.studio_progress_banner = tk.Frame(
             self.studio_card,
-            bg="#F5F3FF",
-            highlightbackground="#DDD6FE",
+            bg="#F0F5FF",
+            highlightbackground="#C6D8FF",
             highlightthickness=1,
             padx=10,
             pady=7,
@@ -2872,7 +2789,7 @@ class LocalNotebookDesktop(tk.Tk):
         self.studio_progress_label = tk.Label(
             self.studio_progress_banner,
             text="Generating...",
-            bg="#F5F3FF",
+            bg="#F0F5FF",
             fg=self.COLORS["primary_dark"],
             font=("Segoe UI", 8, "bold"),
             anchor="w",
@@ -2903,10 +2820,8 @@ class LocalNotebookDesktop(tk.Tk):
             highlightthickness=0,
             bd=0,
         )
-        out_scroll = ttk.Scrollbar(out_wrap, orient="vertical", command=self.studio_canvas.yview)
-        self.studio_canvas.configure(yscrollcommand=out_scroll.set)
-        out_scroll.pack(side="right", fill="y")
         self.studio_canvas.pack(side="left", fill="both", expand=True)
+        self._panel_scrollbar(self.studio_canvas)
 
         self.studio_outputs_frame = tk.Frame(self.studio_canvas, bg=self.COLORS["surface"])
         self._studio_canvas_window = self.studio_canvas.create_window(
@@ -2922,14 +2837,29 @@ class LocalNotebookDesktop(tk.Tk):
         )
 
     def _toggle_studio_panel(self) -> None:
+        self._studio_visible = not self._studio_visible
+        self._layout_panels()
+
+    def _layout_panels(self) -> None:
+        self.source_card.pack_forget()
+        self.studio_card.pack_forget()
+        if not self._compact or not self._studio_visible:
+            self.source_card.pack(side="left", fill="y", before=self.chat_card)
         if self._studio_visible:
-            self.studio_card.pack_forget()
-            self._studio_visible = False
-            self.studio_toggle_btn.configure(text="◫ Show Studio")
-        else:
-            self.studio_card.pack(side="right", fill="both", expand=False, padx=(14, 0), before=self.chat_card)
-            self._studio_visible = True
-            self.studio_toggle_btn.configure(text="◫ Studio")
+            self.studio_card.pack(side="right", fill="y", padx=(12, 0), before=self.chat_card)
+        self.chat_card.pack_configure(padx=(0 if self._compact and self._studio_visible else 12, 0))
+        self.studio_toggle_btn.configure(text=(
+            "Show sources" if self._compact and self._studio_visible else
+            "Hide Studio" if self._studio_visible else "Show Studio"))
+
+    def _resize_workspace(self, event: Any) -> None:
+        self.source_card.configure(width=max(254, round(event.width * .235)))
+        self.studio_card.configure(width=max(286, round(event.width * .25)))
+        compact = event.width < 940
+        if compact != self._compact:
+            self._compact = compact
+            self._studio_visible = not compact
+            self._layout_panels()
 
     def _configure_chat_tags(self) -> None:
         configure_markdown_tags(self.answer_text, self.COLORS)
@@ -2956,7 +2886,7 @@ class LocalNotebookDesktop(tk.Tk):
             "user_badge",
             font=("Segoe UI", 8, "bold"),
             foreground=self.COLORS["primary_dark"],
-            background="#EDE9FE",
+            background="#ECEBFF",
             justify="right",
             lmargin1=96,
             lmargin2=96,
@@ -3144,29 +3074,33 @@ class LocalNotebookDesktop(tk.Tk):
 
         def worker() -> None:
             status = self.client.local.get_local_status(notebook_id, runtime_mode=mode)
-            _safe_after(self, lambda s=status: self._apply_status(s))
+
+            def apply_if_current() -> None:
+                current = self.selected_notebook.id if self.selected_notebook else None
+                if notebook_id == current and mode == self.runtime_mode:
+                    self._apply_status(status)
+
+            _safe_after(self, apply_if_current)
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _apply_status(self, status: Dict[str, Any]) -> None:
         prefix = "Docker Ollama" if status.get("runtime_mode") == "docker" else "Ollama"
-        url = status.get("ollama_url", "")
-        port_tag = f" (:{url.rsplit(':', 1)[-1]})" if ":" in url else ""
         if status.get("llm_ready") and status.get("embed_ready"):
             self.ollama_pill.configure(
-                text=f"● {prefix}: {status['llm_model']} • {status['embed_model']}{port_tag}",
+                text=f"● {prefix} ready",
                 bg="#DCFCE7",
                 fg=self.COLORS["success"],
             )
         elif status.get("ollama_online"):
             self.ollama_pill.configure(
-                text=f"● {prefix} online ({status['llm_model']}){port_tag}",
+                text=f"● {prefix} · Check models",
                 bg="#FEF3C7",
                 fg=self.COLORS["warning"],
             )
         else:
             self.ollama_pill.configure(
-                text=f"○ {prefix} offline: TF-IDF fallback",
+                text=f"○ {prefix} offline",
                 bg="#FEF3C7",
                 fg=self.COLORS["warning"],
             )
@@ -3185,21 +3119,9 @@ class LocalNotebookDesktop(tk.Tk):
         force_select: bool = False,
     ) -> None:
         self.notebooks = self.client.list_notebooks(backend="local")
-        for child in self.notebook_rows_frame.winfo_children():
-            child.destroy()
-
         if not self.notebooks:
             self.selected_notebook = None
-            tk.Label(
-                self.notebook_rows_frame,
-                text="No notebooks yet.\nClick + New Notebook above.",
-                bg=self.COLORS["sidebar"],
-                fg=self.COLORS["sidebar_muted"],
-                font=("Segoe UI", 9),
-                justify="left",
-                padx=12,
-                pady=14,
-            ).pack(fill="x", anchor="w")
+            self._filter_notebooks()
             self._clear_selected_notebook_ui()
             return
 
@@ -3222,90 +3144,38 @@ class LocalNotebookDesktop(tk.Tk):
         )
         self.selected_notebook = target_nb
 
-        for idx, notebook in enumerate(self.notebooks):
-            self._render_notebook_row(idx, notebook, is_selected=(idx == target_idx))
-
+        self._filter_notebooks()
         if changed:
             self._load_selected_notebook()
 
-    def _render_notebook_row(self, index: int, notebook: Notebook, is_selected: bool) -> None:
-        bg = self.COLORS["sidebar_active"] if is_selected else self.COLORS["sidebar"]
-        fg = "#FFFFFF" if is_selected else self.COLORS["sidebar_muted"]
-
-        row = tk.Frame(self.notebook_rows_frame, bg=bg, padx=10, pady=8, cursor="hand2")
-        row.pack(fill="x", pady=2)
-
-        icon_lbl = tk.Label(
-            row,
-            text="📖" if is_selected else "▢",
-            bg=bg,
-            fg=self.COLORS["primary"] if is_selected else self.COLORS["sidebar_muted"],
-            font=("Segoe UI", 9),
-            padx=2,
-            cursor="hand2",
-        )
-        icon_lbl.pack(side="left")
-
-        title_text = notebook.title if len(notebook.title) <= 24 else notebook.title[:22].rstrip() + "…"
-        name_lbl = tk.Label(
-            row,
-            text=title_text,
-            bg=bg,
-            fg=fg,
-            font=("Segoe UI", 9, "bold" if is_selected else "normal"),
-            anchor="w",
-            cursor="hand2",
-        )
-        name_lbl.pack(side="left", fill="x", expand=True, padx=(6, 4))
-
-        del_btn = tk.Label(
-            row,
-            text="🗑",
-            bg=bg,
-            fg=self.COLORS["sidebar_muted"],
-            font=("Segoe UI", 9),
-            padx=4,
-            cursor="hand2",
-        )
-        del_btn.pack(side="right")
-        del_btn.bind("<Button-1>", lambda _e, nid=notebook.id: self._delete_notebook_by_id(nid))
-        del_btn.bind("<Enter>", lambda _e, w=del_btn: w.configure(fg="#F87171"))
-        del_btn.bind("<Leave>", lambda _e, w=del_btn: w.configure(fg=self.COLORS["sidebar_muted"]))
-
-        if is_selected:
-            dot_lbl = tk.Label(
-                row,
-                text="●",
-                bg=bg,
-                fg=self.COLORS["primary"],
-                font=("Segoe UI", 7),
-                padx=4,
-                cursor="hand2",
-            )
-            dot_lbl.pack(side="right")
-            click_targets = (row, icon_lbl, name_lbl, dot_lbl)
-        else:
-            click_targets = (row, icon_lbl, name_lbl)
-
-        for widget in click_targets:
-            widget.bind("<Button-1>", lambda _e, i=index: self._on_notebook_row_click(i))
-            if not is_selected:
-                widget.bind(
-                    "<Enter>",
-                    lambda _e, widgets=click_targets + (del_btn,): [
-                        w.configure(bg=self.COLORS["sidebar_hover"]) for w in widgets
-                    ],
-                )
-                widget.bind(
-                    "<Leave>",
-                    lambda _e, widgets=click_targets + (del_btn,): [
-                        w.configure(bg=self.COLORS["sidebar"]) for w in widgets
-                    ],
-                )
+    def _filter_notebooks(self, *_args: str) -> None:
+        for child in self.notebook_rows_frame.winfo_children():
+            child.destroy()
+        query = self.search.get().strip().casefold()
+        c = self.COLORS
+        for index, notebook in enumerate(self.notebooks):
+            if query not in notebook.title.casefold():
+                continue
+            selected = self.selected_notebook and self.selected_notebook.id == notebook.id
+            tk.Button(self.notebook_rows_frame, text=notebook.title,
+                      bg=c["sidebar_active" if selected else "sidebar"],
+                      fg=c["primary_dark"] if selected else c["text"],
+                      activebackground=c["sidebar_hover"], activeforeground=c["text"],
+                      font=("Segoe UI", 10, "bold" if selected else "normal"),
+                      bd=0, relief="flat", wraplength=173, anchor="w", justify="left",
+                      padx=12, pady=9, cursor="hand2",
+                      command=lambda i=index: self._on_notebook_row_click(i)).pack(fill="x", pady=2)
+        if not self.notebook_rows_frame.winfo_children():
+            tk.Label(self.notebook_rows_frame, text="No matches" if query else "No notebooks yet",
+                     bg=c["sidebar"], fg=c["sidebar_muted"], pady=12).pack()
+        if _args:
+            self.notebook_canvas.yview_moveto(0)
 
     def _on_notebook_row_click(self, index: int) -> None:
         if not self._busy_query and 0 <= index < len(self.notebooks):
-            self._select_notebook(index)
+            self._hide_notebooks()
+            if self.notebooks[index] != self.selected_notebook:
+                self._select_notebook(index)
 
     def _select_notebook(self, index: int) -> None:
         if not (0 <= index < len(self.notebooks)):
@@ -3321,99 +3191,71 @@ class LocalNotebookDesktop(tk.Tk):
             return
         self.chat_history = []
         self.title_label.configure(text=notebook.title)
-        self.breadcrumb_label.configure(text=f"Local Notebooks  /  {notebook.title}")
         self.backend_label.configure(text=notebook.backend.upper())
-        self.rename_nb_btn.configure(fg=self.COLORS["muted"], cursor="hand2")
-        self.delete_nb_btn.configure(bg="#FEE2E2", fg=self.COLORS["danger"], cursor="hand2")
-        self._placeholder_text = (
-            f"Ask a question about {notebook.title}... (Enter to ask, Shift+Enter for new line)"
-        )
+        self.notebook_menu.state(["!disabled"])
+        self._placeholder_text = "Ask about your sources…"
         if self._has_placeholder:
             self._set_placeholder()
         self._refresh_sources()
         self._refresh_studio_outputs()
-        self._show_welcome(
-            notebook.title,
-            "Ask a question about your indexed sources.\nGrounded answers, reasoning, and citations will appear here.",
-        )
+        self._show_welcome()
         self._refresh_status_async()
 
     def _clear_selected_notebook_ui(self) -> None:
         self.chat_history = []
         self.title_label.configure(text="No notebooks")
-        self.breadcrumb_label.configure(text="Local Notebooks")
         self.backend_label.configure(text="LOCAL")
-        self.rename_nb_btn.configure(fg=self.COLORS["border"])
-        self.delete_nb_btn.configure(bg=self.COLORS["canvas"], fg=self.COLORS["border"])
-        self._placeholder_text = "Create or select a notebook first..."
+        self.notebook_menu.state(["disabled"])
+        self._placeholder_text = "Create a notebook first…"
         if self._has_placeholder:
             self._set_placeholder()
         self._refresh_sources()
         self._refresh_studio_outputs()
-        self._show_welcome(
-            "No notebook selected",
-            "Create a notebook with + New Notebook in the left sidebar to begin.",
-        )
+        self._show_welcome()
 
-    def _show_welcome(self, title: str, subtitle: str) -> None:
+    def _show_welcome(self) -> None:
         self._research_cards.clear()
         self.answer_text.configure(state="normal")
         self.answer_text.delete("1.0", tk.END)
-        self.answer_text.insert(tk.END, f"{title}\n", ("welcome_title",))
-        self.answer_text.insert(tk.END, f"{subtitle}\n", ("welcome_body",))
         self.answer_text.configure(state="disabled")
-
         self.transcript_frame.pack_forget()
         self.welcome_frame.pack(fill="both", expand=True)
-        self.welcome_title_lbl.configure(text=title)
-        self.welcome_sub_lbl.configure(text=subtitle)
-        self._populate_suggested_prompts(title)
+        self._populate_suggested_prompts()
 
     def _show_transcript(self) -> None:
         self.welcome_frame.pack_forget()
         if not self.transcript_frame.winfo_ismapped():
             self.transcript_frame.pack(fill="both", expand=True)
 
-    def _populate_suggested_prompts(self, notebook_title: str) -> None:
+    def _populate_suggested_prompts(self) -> None:
         for child in self.prompts_grid.winfo_children():
             child.destroy()
-
-        topic = notebook_title or "this notebook"
-        if self._active_source_count > 0:
-            prompts = [
-                f"Summarize the key concepts of {topic}",
-                "What are the main findings or definitions explained?",
-                "Extract primary methods, steps, or formulas discussed",
-                "Compare the core principles and limitations covered",
-            ]
+        actions: list[tuple[str, Callable[[], None]]]
+        if not self.selected_notebook:
+            title = "Start a notebook"
+            subtitle = "Keep related files, links and questions together."
+            actions = [("Create notebook", self._create_notebook)]
+        elif not self._active_source_count:
+            title = "Add your first source"
+            subtitle = "Use a PDF, Markdown file, text file or web page to start asking questions."
+            actions = [("Add a file", self._add_source), ("Add a web link", self._add_url_source)]
         else:
+            title = self.selected_notebook.title
+            subtitle = "Ask a question or choose a starting point."
             prompts = [
-                f"What kinds of files can I index in {topic}?",
-                "How does Local Notebook ground answers with citations?",
-                "Explain how local semantic search and Ollama work",
-                "What happens if Ollama is offline during a query?",
+                ("Summarize", "Summarize the key ideas in my sources."),
+                ("Key findings", "What are the key findings and supporting evidence?"),
+                ("Explain terms", "Define the key terms in my sources with examples."),
+                ("Compare ideas", "Compare the main ideas and explain where they differ."),
             ]
-
-        for idx, prompt in enumerate(prompts):
-            row, col = divmod(idx, 2)
-            pill = tk.Label(
-                self.prompts_grid,
-                text=f"✦  {prompt}",
-                bg="#FAF8FF",
-                fg=self.COLORS["text"],
-                highlightbackground=self.COLORS["border"],
-                highlightthickness=1,
-                font=("Segoe UI", 9),
-                padx=12,
-                pady=8,
-                cursor="hand2",
-                anchor="w",
-                width=36,
-            )
-            pill.grid(row=row, column=col, padx=5, pady=4, sticky="ew")
-            pill.bind("<Button-1>", lambda _e, p=prompt: self._use_suggested_prompt(p))
-            pill.bind("<Enter>", lambda _e, w=pill: w.configure(bg="#F3EEFF", highlightbackground=self.COLORS["primary"]))
-            pill.bind("<Leave>", lambda _e, w=pill: w.configure(bg="#FAF8FF", highlightbackground=self.COLORS["border"]))
+            actions = [(label, lambda p=prompt: self._use_suggested_prompt(p))
+                       for label, prompt in prompts]
+        self.welcome_title_lbl.configure(text=title)
+        self.welcome_sub_lbl.configure(text=subtitle)
+        for i, (label, action) in enumerate(actions):
+            button = ttk.Button(self.prompts_grid, text=label, command=action, cursor="hand2",
+                                style="Secondary.TButton", width=14)
+            button.grid(row=i // 2, column=i % 2, padx=4, pady=4)
 
     def _use_suggested_prompt(self, prompt: str) -> None:
         if self._busy_query or not self.selected_notebook:
@@ -3460,13 +3302,7 @@ class LocalNotebookDesktop(tk.Tk):
         if self._busy_query:
             return
         self.chat_history = []
-        if self.selected_notebook:
-            self._show_welcome(
-                self.selected_notebook.title,
-                "Chat cleared. Ask a new question to start a fresh grounded conversation.",
-            )
-        else:
-            self._show_welcome("Local Notebook", "Create or select a notebook to begin.")
+        self._show_welcome()
 
     def _refresh_sources(self) -> None:
         for child in self.source_cards_frame.winfo_children():
@@ -3477,7 +3313,7 @@ class LocalNotebookDesktop(tk.Tk):
             self.sources_card_title.configure(text="Sources (0)")
             self.source_count_label.configure(text="No notebook selected")
             if not self._busy_query:
-                self.chat_status_label.configure(text="Grounded answers with citations")
+                self.chat_status_label.configure(text="")
             return
 
         sources = self.client.local.list_sources(self.selected_notebook.id)
@@ -3490,15 +3326,15 @@ class LocalNotebookDesktop(tk.Tk):
         self.sources_card_title.configure(text=f"Sources ({len(sources)})")
         if not self._busy_query:
             suffix = f"{len(sources)} source{'s' if len(sources) != 1 else ''} active"
-            self.chat_status_label.configure(text=f"Grounded answers with citations  •  {suffix}")
-        if self.selected_notebook and self.welcome_frame.winfo_ismapped():
-            self._populate_suggested_prompts(self.selected_notebook.title)
+            self.chat_status_label.configure(text=suffix)
+        if self.selected_notebook and self.welcome_frame.winfo_manager():
+            self._populate_suggested_prompts()
 
         if not sources:
             self.source_count_label.configure(text="Documents & links")
             empty_card = tk.Frame(
                 self.source_cards_frame,
-                bg="#FAF8FF",
+                bg="#F6F8FC",
                 highlightbackground=self.COLORS["border"],
                 highlightthickness=1,
                 padx=14,
@@ -3508,17 +3344,17 @@ class LocalNotebookDesktop(tk.Tk):
             tk.Label(
                 empty_card,
                 text="No sources indexed yet",
-                bg="#FAF8FF",
+                bg="#F6F8FC",
                 fg=self.COLORS["text"],
                 font=("Segoe UI", 9, "bold"),
             ).pack()
             tk.Label(
                 empty_card,
-                text="Use + File, + URL, or click Upload below to index PDF, Markdown, TXT, or web pages.",
-                bg="#FAF8FF",
+                text="PDF, Markdown, text and web links are supported.",
+                bg="#F6F8FC",
                 fg=self.COLORS["muted"],
                 font=("Segoe UI", 8),
-                wraplength=220,
+                wraplength=164,
                 justify="center",
             ).pack(pady=(4, 0))
             return
@@ -3529,8 +3365,8 @@ class LocalNotebookDesktop(tk.Tk):
 
     def _render_source_card(self, source: Source, total_chunks: int, embedded_chunks: int) -> None:
         badge_map = {
-            "markdown": ("MD", "#EDE9FE", self.COLORS["primary_dark"]),
-            "md": ("MD", "#EDE9FE", self.COLORS["primary_dark"]),
+            "markdown": ("MD", "#ECEBFF", self.COLORS["primary_dark"]),
+            "md": ("MD", "#ECEBFF", self.COLORS["primary_dark"]),
             "pdf": ("PDF", "#FEE2E2", "#B91C1C"),
             "text": ("TXT", "#DBEAFE", "#1D4ED8"),
             "txt": ("TXT", "#DBEAFE", "#1D4ED8"),
@@ -3546,9 +3382,6 @@ class LocalNotebookDesktop(tk.Tk):
             highlightthickness=1,
         )
         card.pack(fill="x", padx=2, pady=(0, 8))
-
-        stripe = tk.Frame(card, bg=self.COLORS["primary"], width=4)
-        stripe.pack(side="left", fill="y")
 
         inner = tk.Frame(card, bg="#FFFFFF", padx=10, pady=9)
         inner.pack(side="left", fill="both", expand=True)
@@ -3569,12 +3402,12 @@ class LocalNotebookDesktop(tk.Tk):
         title_text = source.title if len(source.title) <= 28 else source.title[:26].rstrip() + "…"
         tk.Label(
             top_row,
-            text=f"{title_text} [{source.source_type.upper()}]",
+            text=title_text,
             bg="#FFFFFF",
             fg=self.COLORS["text"],
             font=("Segoe UI", 9, "bold"),
             anchor="w",
-            wraplength=190,
+            wraplength=130,
             justify="left",
         ).pack(side="left", fill="x", expand=True, padx=(8, 0))
 
@@ -3582,7 +3415,7 @@ class LocalNotebookDesktop(tk.Tk):
             stype, source.source_type.title()
         )
         if total_chunks > 0:
-            meta_text = f"{type_label} document • {embedded_chunks}/{total_chunks} chunks indexed"
+            meta_text = f"{embedded_chunks}/{total_chunks} chunks indexed"
         else:
             meta_text = f"{type_label} document • {source.char_count:,} chars"
 
@@ -3598,49 +3431,12 @@ class LocalNotebookDesktop(tk.Tk):
         foot_row = tk.Frame(inner, bg="#FFFFFF")
         foot_row.pack(fill="x")
 
-        tk.Label(
-            foot_row,
-            text="● Ready",
-            bg="#DCFCE7",
-            fg=self.COLORS["success"],
-            font=("Segoe UI", 7, "bold"),
-            padx=7,
-            pady=2,
-        ).pack(side="left")
-
-        del_src_btn = tk.Label(
-            foot_row,
-            text="🗑",
-            bg="#FAF8FF",
-            fg=self.COLORS["muted"],
-            highlightbackground=self.COLORS["border"],
-            highlightthickness=1,
-            font=("Segoe UI", 8),
-            padx=5,
-            pady=1,
-            cursor="hand2",
-        )
-        del_src_btn.pack(side="right", padx=(4, 0))
-        del_src_btn.bind("<Button-1>", lambda _e, s=source: self._delete_source(s))
-        del_src_btn.bind("<Enter>", lambda _e, w=del_src_btn: w.configure(fg=self.COLORS["danger"], bg="#FEE2E2"))
-        del_src_btn.bind("<Leave>", lambda _e, w=del_src_btn: w.configure(fg=self.COLORS["muted"], bg="#FAF8FF"))
-
-        view_src_btn = tk.Label(
-            foot_row,
-            text="👁",
-            bg="#FAF8FF",
-            fg=self.COLORS["muted"],
-            highlightbackground=self.COLORS["border"],
-            highlightthickness=1,
-            font=("Segoe UI", 8),
-            padx=5,
-            pady=1,
-            cursor="hand2",
-        )
-        view_src_btn.pack(side="right")
-        view_src_btn.bind("<Button-1>", lambda _e, s=source: self._preview_source(s))
-        view_src_btn.bind("<Enter>", lambda _e, w=view_src_btn: w.configure(fg=self.COLORS["primary_dark"], bg="#EDE9FE"))
-        view_src_btn.bind("<Leave>", lambda _e, w=view_src_btn: w.configure(fg=self.COLORS["muted"], bg="#FAF8FF"))
+        for label, color, action in (("Open", "primary", self._preview_source),
+                                     ("Remove", "muted", self._delete_source)):
+            tk.Button(foot_row, text=label, bg="white", fg=self.COLORS[color],
+                      font=("Segoe UI", 9), bd=0, relief="flat", cursor="hand2",
+                      activebackground="#EBF1FF", command=lambda fn=action: fn(source)
+                      ).pack(side="left", padx=(0, 8))
 
     def _preview_source(self, source: Source) -> None:
         _SourcePreviewDialog(self, self.COLORS, source)
@@ -3663,8 +3459,6 @@ class LocalNotebookDesktop(tk.Tk):
         try:
             self.client.delete_source(source.id)
             self._refresh_sources()
-            if not self.chat_history and self.selected_notebook and self.welcome_frame.winfo_ismapped():
-                self._populate_suggested_prompts(self.selected_notebook.title)
             self._refresh_status_async()
         except Exception as exc:
             messagebox.showerror("Could not delete source", str(exc), parent=self)
@@ -3675,6 +3469,8 @@ class LocalNotebookDesktop(tk.Tk):
             return
         try:
             nb = self.client.create_notebook(title.strip())
+            self._hide_notebooks()
+            self.search.set("")
             self._refresh_notebooks(select_id=nb.id, force_select=True)
         except Exception as exc:
             messagebox.showerror("Could not create notebook", str(exc), parent=self)
@@ -3704,10 +3500,9 @@ class LocalNotebookDesktop(tk.Tk):
                 updated_at=self.selected_notebook.updated_at,
             )
             self.title_label.configure(text=cleaned)
-            self.breadcrumb_label.configure(text=f"Local Notebooks  /  {cleaned}")
-            if self.welcome_frame.winfo_ismapped():
-                self.welcome_title_lbl.configure(text=cleaned)
-                self._populate_suggested_prompts(cleaned)
+            if self.welcome_frame.winfo_manager():
+                self._populate_suggested_prompts()
+            self.search.set("")
             self._refresh_notebooks(select_id=self.selected_notebook.id, force_select=False)
         except Exception as exc:
             messagebox.showerror("Could not rename notebook", str(exc), parent=self)
@@ -3945,7 +3740,7 @@ class LocalNotebookDesktop(tk.Tk):
         self._active_stream_active = False
         self._busy_query = False
         self.ask_button.state(["!disabled"])
-        self.chat_status_label.configure(text="Grounded answers with citations")
+        self.chat_status_label.configure(text="")
 
         if self._active_research_card is not None:
             passages = len(self._active_research_card.steps.get("searching", {}).get("matches", []))
@@ -3984,7 +3779,7 @@ class LocalNotebookDesktop(tk.Tk):
         self._active_stream_active = False
         self._busy_query = False
         self.ask_button.state(["!disabled"])
-        self.chat_status_label.configure(text="Grounded answers with citations")
+        self.chat_status_label.configure(text="")
         if self._active_research_card is not None:
             self._active_research_card.finish("Research interrupted")
             self._active_research_card = None
@@ -4048,11 +3843,11 @@ class LocalNotebookDesktop(tk.Tk):
         if total == 0:
             tk.Label(
                 self.studio_outputs_frame,
-                text="Click Slide Deck, Audio Overview, Study Guide, or Briefing above to generate Studio artifacts.",
+                text="Your saved work will appear here.",
                 bg=self.COLORS["surface"],
                 fg=self.COLORS["muted"],
                 font=("Segoe UI", 8),
-                wraplength=240,
+                wraplength=190,
                 justify="center",
                 padx=10,
                 pady=18,
@@ -4063,7 +3858,7 @@ class LocalNotebookDesktop(tk.Tk):
             self._render_studio_item(
                 icon="🎞",
                 badge=f"{len(deck.slides)} SLIDES",
-                badge_bg="#EDE9FE",
+                badge_bg="#ECEBFF",
                 badge_fg=self.COLORS["primary_dark"],
                 title=deck.title,
                 subtitle=deck.topic or "Presentation Deck",
@@ -4109,7 +3904,7 @@ class LocalNotebookDesktop(tk.Tk):
     ) -> None:
         card = tk.Frame(
             self.studio_outputs_frame,
-            bg="#FAF8FF",
+            bg="#F6F8FC",
             highlightbackground=self.COLORS["border"],
             highlightthickness=1,
             padx=10,
@@ -4118,14 +3913,14 @@ class LocalNotebookDesktop(tk.Tk):
         )
         card.pack(fill="x", padx=2, pady=(0, 7))
 
-        top = tk.Frame(card, bg="#FAF8FF")
+        top = tk.Frame(card, bg="#F6F8FC")
         top.pack(fill="x")
-        tk.Label(top, text=icon, bg="#FAF8FF", font=("Segoe UI", 10), cursor="hand2").pack(side="left")
+        tk.Label(top, text=icon, bg="#F6F8FC", font=("Segoe UI", 10), cursor="hand2").pack(side="left")
         short_title = title if len(title) <= 28 else title[:26].rstrip() + "…"
         t_lbl = tk.Label(
             top,
             text=short_title,
-            bg="#FAF8FF",
+            bg="#F6F8FC",
             fg=self.COLORS["text"],
             font=("Segoe UI", 9, "bold"),
             anchor="w",
@@ -4137,7 +3932,7 @@ class LocalNotebookDesktop(tk.Tk):
             del_lbl = tk.Label(
                 top,
                 text="🗑",
-                bg="#FAF8FF",
+                bg="#F6F8FC",
                 fg=self.COLORS["muted"],
                 font=("Segoe UI", 8),
                 padx=4,
@@ -4148,7 +3943,7 @@ class LocalNotebookDesktop(tk.Tk):
             del_lbl.bind("<Enter>", lambda _e, w=del_lbl: w.configure(fg=self.COLORS["danger"]))
             del_lbl.bind("<Leave>", lambda _e, w=del_lbl: w.configure(fg=self.COLORS["muted"]))
 
-        foot = tk.Frame(card, bg="#FAF8FF")
+        foot = tk.Frame(card, bg="#F6F8FC")
         foot.pack(fill="x", pady=(4, 0))
         b_lbl = tk.Label(
             foot,
@@ -4164,7 +3959,7 @@ class LocalNotebookDesktop(tk.Tk):
         s_lbl = tk.Label(
             foot,
             text=subtitle,
-            bg="#FAF8FF",
+            bg="#F6F8FC",
             fg=self.COLORS["muted"],
             font=("Segoe UI", 8),
             anchor="w",

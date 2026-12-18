@@ -49,12 +49,12 @@ def main() -> int:
     iscc = find_iscc()
     if not iscc:
         print("[INFO] Inno Setup (ISCC.exe) not found; skipping Setup.exe creation.")
-        print("       Install Inno Setup 6 (winget install JRSoftware.InnoSetup) and re-run to build LocalNotebookSetup-0.1.0.exe.")
+        print("       Install Inno Setup 6 (winget install JRSoftware.InnoSetup) and re-run to build LocalNotebookSetup-0.1.1.exe.")
         return 0
 
     print("[2/2] Building Windows installer with Inno Setup...")
     subprocess.run([iscc, str(ISS_PATH)], cwd=str(ROOT), check=True)
-    setup_exe = ROOT / "dist" / "LocalNotebookSetup-0.1.0.exe"
+    setup_exe = ROOT / "dist" / "LocalNotebookSetup-0.1.1.exe"
     print(f"[OK] Built installer: {setup_exe}")
     return 0
 

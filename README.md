@@ -49,7 +49,7 @@ Deep architectural specifications:
 | **Grounded Q&A** | `GroundedRAG` streaming `/api/chat` (`qwen2.5:7b` default, `qwen2.5:3b` low-VRAM tier) with multi-turn query rewriting | Markdown responses with verified `[1]`, `[1, 2]` citation tokens mapped to source excerpts |
 | **AI Studio & Exports** | 3-angle storyboard critique, 10 locked `BrandTheme` masters, borderless vector diagrams, and OOXML validation (`SlideDeckGenerator.validate_pptx`) | Editable 16:9 `.pptx`, presentation `.pdf`, standalone `.html`, `.md`, and Study Guide / Briefing / FAQ `.pdf` (`reportlab`) |
 | **Audio Overview** | 2-host conversational script synthesis (`VOICE_HOST_1` / `VOICE_HOST_2`) via `edge-tts` | `.mp3` saved under `~/.local_notebook/podcasts` |
-| **Desktop Workspace** | Native Tkinter workbench (`desktop.py`) with GFM Markdown + Pygments syntax highlighting, live indexing progress, and collapsible RAG traces | Standalone executable (`LocalNotebook.exe`) & Windows installer (`LocalNotebookSetup-0.1.0.exe`) |
+| **Desktop Workspace** | Native Tkinter workbench (`desktop.py`) with GFM Markdown + Pygments syntax highlighting, live indexing progress, and collapsible RAG traces | Standalone executable (`LocalNotebook.exe`) & Windows installer (`LocalNotebookSetup-0.1.1.exe`) |
 | **Setup & Model Reuse** | 4-step wizard (`local_notebook.local.bootstrap`) probing SQLite, host/Docker Ollama, GPU VRAM (`nvidia-smi`), and installed models | Automatically adopts existing local chat/embedding models (`_apply_detected_models`) to avoid redundant multi-GB downloads |
 | **Google Transport** | Reverse-engineered `batchexecute` RPC encoder/decoder, session cookie auth (`SID`, `HSID`, `SSID`, `SAPISID`, `SNlM0e`), and runtime `rpc_overrides.json` | Remote notebook sync (`sync`), listing, querying, and Google Audio Overview triggers via `--backend google` |
 
@@ -185,7 +185,7 @@ winget install -e --id JRSoftware.InnoSetup   # Optional: builds Setup.exe
 python packaging/build.py
 ```
 
-Outputs `dist/LocalNotebook/LocalNotebook.exe` (and `LocalNotebookSetup-0.1.0.exe` when `ISCC.exe` is present).
+Outputs `dist/LocalNotebook/LocalNotebook.exe` (and `LocalNotebookSetup-0.1.1.exe` when `ISCC.exe` is present).
 
 ---
 

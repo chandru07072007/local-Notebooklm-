@@ -95,7 +95,8 @@ def test_insert_markdown_renders_into_tk_text():
 
 
 def test_desktop_multi_turn_chat_renders_in_forward_order():
-    app = LocalNotebookDesktop()
+    with patch.object(LocalNotebookDesktop, "_refresh_status_async"):
+        app = LocalNotebookDesktop()
     try:
         app.update_idletasks()
         app._begin_chat_turn("First question?")
@@ -143,6 +144,46 @@ def test_desktop_multi_turn_chat_renders_in_forward_order():
         app.destroy()
 
 
+@patch.object(LocalNotebookDesktop, "_refresh_status_async", lambda self: None)
+@patch.object(LocalNotebookDesktop, "_run_startup_check_async", lambda self: None)
+def test_desktop_search_and_compact_workspace():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        client = HybridClient()
+        client.local = LocalEngine(db_path=Path(tmpdir) / "workspace.db")
+        client.create_notebook("Quantum Lab")
+        second = client.create_notebook("Reading list")
+        app = LocalNotebookDesktop(client=client)
+        try:
+            app.geometry("900x600")
+            app.update()
+            assert app.source_card.winfo_manager() == "pack"
+            assert not app.studio_card.winfo_manager()
+            app._toggle_studio_panel()
+            assert app.studio_card.winfo_manager() == "pack"
+            assert not app.source_card.winfo_manager()
+            assert not app.sidebar.winfo_manager()
+            app.library_button.invoke()
+            app.update()
+            assert app.sidebar.winfo_manager() == "place"
+            app.search.set("READ")
+            rows = app.notebook_rows_frame.winfo_children()
+            assert len(rows) == 1
+            rows[0].invoke()
+            assert not app.sidebar.winfo_manager()
+            assert app.selected_notebook.id == second.id
+            assert [b.cget("text") for b in app.prompts_grid.winfo_children()] == [
+                "Add a file", "Add a web link"
+            ]
+            app.search.set("")
+            assert len(app.notebook_rows_frame.winfo_children()) == 2
+            app.geometry("1360x740")
+            app.update()
+            assert app.source_card.winfo_manager() == app.studio_card.winfo_manager() == "pack"
+        finally:
+            app.destroy()
+
+
+@patch.object(LocalNotebookDesktop, "_refresh_status_async", lambda self: None)
 def test_desktop_notebook_management_source_cards_and_welcome_swap():
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "ui_manage.db"
@@ -161,7 +202,11 @@ def test_desktop_notebook_management_source_cards_and_welcome_swap():
             assert app.selected_notebook is not None
             assert app.selected_notebook.id == nb1.id
             assert app.sources_card_title.cget("text") == "Sources (1)"
-            assert len(app.prompts_grid.winfo_children()) == 4
+            assert app.welcome_title_lbl.cget("text") == "Quantum Lab"
+            assert app.prompts_grid.grid_size() == (2, 2)
+            assert [button.cget("text") for button in app.prompts_grid.winfo_children()] == [
+                "Summarize", "Key findings", "Explain terms", "Compare ideas"
+            ]
             assert len(app.notebook_rows_frame.winfo_children()) == 2
 
             # Rename selected notebook without losing selection
@@ -169,6 +214,7 @@ def test_desktop_notebook_management_source_cards_and_welcome_swap():
                 app._rename_selected_notebook()
             assert app.selected_notebook.title == "Quantum Renamed"
             assert app.title_label.cget("text") == "Quantum Renamed"
+            assert app.welcome_title_lbl.cget("text") == "Quantum Renamed"
 
             # Deleting second notebook cancels cleanly when user picks No, deletes on Yes
             with patch("tkinter.messagebox.askyesno", return_value=False):
@@ -249,7 +295,8 @@ def test_desktop_studio_side_deck_and_slide_viewer():
             )
         )
 
-        app = LocalNotebookDesktop(client=client)
+        with patch.object(LocalNotebookDesktop, "_refresh_status_async"):
+            app = LocalNotebookDesktop(client=client)
         try:
             app.withdraw()
             app.update_idletasks()

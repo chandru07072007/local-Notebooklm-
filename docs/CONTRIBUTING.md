@@ -58,6 +58,6 @@ python packaging/build.py
 ```
 
 1. **Stage 1 (`PyInstaller`)**: Executes `packaging/local_notebook.spec` (`--noconfirm --clean`) producing `dist/LocalNotebook/LocalNotebook.exe`.
-2. **Stage 2 (`ISCC.exe`)**: If Inno Setup 6 (`winget install -e --id JRSoftware.InnoSetup`) is installed, compiles `packaging/installer.iss` into `dist/LocalNotebookSetup-0.1.0.exe`.
+2. **Stage 2 (`ISCC.exe`)**: If Inno Setup 6 (`winget install -e --id JRSoftware.InnoSetup`) is installed, compiles `packaging/installer.iss` into `dist/LocalNotebookSetup-0.1.1.exe`.
 
 Smoke test the built GUI executable after packaging to confirm zero missing hidden imports or frozen resource path errors (`sys._MEIPASS`).

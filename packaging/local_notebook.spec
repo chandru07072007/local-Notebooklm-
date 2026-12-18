@@ -14,7 +14,6 @@ hiddenimports = (
     + collect_submodules("pptx")
     + [
         "markdown_it",
-        "mdit_py_plugins",
         "edge_tts",
         "pypdf",
         "pydantic",
