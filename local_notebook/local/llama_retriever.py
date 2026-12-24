@@ -1,8 +1,9 @@
 """LlamaIndex-compatible node adapter for the local grounded retriever."""
 from __future__ import annotations
 
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
+from local_notebook.local.learning import RetrievalContext
 from local_notebook.models import Chunk
 from local_notebook.local.vector_store import VectorStore
 
@@ -15,11 +16,9 @@ except ImportError:  # Keep the local engine usable without optional RAG depende
 
 
 class LlamaIndexRetriever:
-    """Uses LlamaIndex nodes while keeping retrieval local and deterministic.
+    """Uses LlamaIndex nodes while keeping ranking local.
 
-    The vector ranking remains the project's existing TF-IDF implementation.
-    LlamaIndex supplies the interoperable node/query shape, which allows a
-    future embedding or vector-store adapter without changing RAG citations.
+    Both paths preserve the same per-query hybrid retrieval decision.
     """
 
     def __init__(self, vector_store: VectorStore) -> None:
@@ -31,13 +30,14 @@ class LlamaIndexRetriever:
         query: str,
         chunks: List[Chunk],
         top_k: int = 5,
+        context: Optional[RetrievalContext] = None,
     ) -> List["NodeWithScore"]:
         """Retrieves ranked LlamaIndex NodeWithScore objects for top-k chunks."""
         if not self.available or not query.strip():
             return []
 
         query_bundle = QueryBundle(query_str=query)
-        ranked = self.vector_store.retrieve(query_bundle.query_str, chunks, top_k=top_k)
+        ranked = self.vector_store.retrieve(query_bundle.query_str, chunks, top_k=top_k, context=context)
         return [
             NodeWithScore(
                 node=TextNode(
@@ -60,14 +60,15 @@ class LlamaIndexRetriever:
         query: str,
         chunks: List[Chunk],
         top_k: int = 5,
+        context: Optional[RetrievalContext] = None,
     ) -> List[Tuple[Chunk, float]]:
         if not query.strip():
             return []
         if not self.available:
-            return self.vector_store.retrieve(query, chunks, top_k=top_k)
+            return self.vector_store.retrieve(query, chunks, top_k=top_k, context=context)
 
         chunks_by_id = {chunk.id: chunk for chunk in chunks}
-        node_results = self.retrieve_nodes(query, chunks, top_k=top_k)
+        node_results = self.retrieve_nodes(query, chunks, top_k=top_k, context=context)
         return [
             (
                 chunks_by_id[result.node.metadata["chunk_id"]],

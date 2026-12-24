@@ -6,6 +6,7 @@ import requests
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from local_notebook.models import Chunk, Citation, Answer, Source, ChatTurn
 from local_notebook.local.vector_store import VectorStore
+from local_notebook.local.learning import RetrievalContext, classify
 from local_notebook.local.llama_retriever import LlamaIndexRetriever
 from local_notebook import config as app_config
 from local_notebook.config import (
@@ -71,8 +72,9 @@ class GroundedRAG:
             "status": "running",
             "detail": f"Searching {len(chunks)} chunks (TF-IDF + {app_config.get_embedding_model()})...",
         })
+        context = RetrievalContext(classify(query))
         retrieved: List[Tuple[Chunk, float]] = self.retriever.retrieve(
-            retrieval_query, chunks, top_k=top_k
+            retrieval_query, chunks, top_k=top_k, context=context
         )
         matches = [
             {
@@ -166,6 +168,7 @@ class GroundedRAG:
 
         return Answer(
             content=raw_answer,
+            learning=context.decision if citations else None,
             citations=citations,
             backend="local",
             notebook_id=notebook_id

@@ -44,7 +44,15 @@ class Citation(BaseModel):
     page_number: Optional[int] = None
 
 
+class RetrievalDecision(BaseModel):
+    """Credit assignment for one eligible local answer."""
+    answer_id: str
+    category: Literal["factual", "explanatory", "comparison", "summary"]
+    strategy: Literal["default", "semantic", "balanced", "keyword"]
+
+
 class Answer(BaseModel):
+    learning: Optional[RetrievalDecision] = None
     content: str
     citations: List[Citation] = Field(default_factory=list)
     backend: Literal["local", "google"] = "local"

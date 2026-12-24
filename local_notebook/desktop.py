@@ -18,6 +18,8 @@ from local_notebook.config import (
     save_user_settings,
 )
 from local_notebook.hybrid import HybridClient
+from local_notebook.study_ui import StudyWindow
+from local_notebook.learning_ui import FeedbackBar, LearningSettings
 from local_notebook.local.bootstrap import (
     SetupReport,
     ensure_docker_ollama_container,
@@ -2311,6 +2313,10 @@ class LocalNotebookDesktop(tk.Tk):
             font=("Segoe UI", 9),
         )
         style.map("Secondary.TButton", background=[("active", "#EBF1FF")])
+        style.configure("Rated.TButton", background=self.COLORS["primary"], foreground="white",
+                        borderwidth=0, width=0, padding=(11, 6), font=("Segoe UI", 9))
+        style.map("Rated.TButton", foreground=[("disabled", "white")],
+                  background=[("disabled", self.COLORS["primary"])])
         style.configure("Menu.TButton", background=self.COLORS["canvas"], foreground=self.COLORS["text"],
                         width=0, borderwidth=0, padding=(6, 4), font=("Segoe UI", 11, "bold"))
         style.map("Menu.TButton", background=[("active", "#DFE9F9")])
@@ -2435,7 +2441,7 @@ class LocalNotebookDesktop(tk.Tk):
                  fg="#8799B6").pack(side="left", padx=9)
 
         self.setup_button = ttk.Button(header, text="Settings", style="Secondary.TButton",
-                                       width=9, command=self._open_setup_dialog)
+                                       width=9, command=self._open_settings)
         self.setup_button.pack(side="right")
         self.studio_toggle_btn = ttk.Button(header, text="Hide Studio", style="Secondary.TButton",
                                              command=self._toggle_studio_panel)
@@ -2722,6 +2728,12 @@ class LocalNotebookDesktop(tk.Tk):
                 tile.create_arc(13, 14, 29, 31, start=0, extent=180, style="arc", outline=fg, width=1.5)
                 for x in (13, 26):
                     tile.create_rectangle(x, 22, x+3, 29, outline=fg)
+            elif index == 3:
+                tile.create_rectangle(17, 13, 32, 27, outline=fg, width=1.5)
+                tile.create_rectangle(13, 17, 28, 31, fill=bg, outline=fg, width=1.5)
+            elif index == 4:
+                tile.create_oval(12, 12, 32, 32, outline=fg, width=1.5)
+                tile.create_text(22, 22, text="?", fill=fg, font=("Segoe UI", 10, "bold"))
             elif index == 2:
                 tile.create_rectangle(14, 14, 29, 33, outline=fg, width=1.5)
                 tile.create_rectangle(17, 18, 26, 21, outline=fg)
@@ -2772,6 +2784,8 @@ class LocalNotebookDesktop(tk.Tk):
             ("Slide deck", "#E7E4FF", "#40358A", self._start_slide_deck_flow),
             ("Audio overview", "#DEEBFF", "#204F94", self._start_audio_overview_flow),
             ("Study guide", "#D8F4EA", "#0C6256", lambda: self._start_studio_note_flow("study_guide")),
+            ("Flashcards", "#E0F3FA", "#135776", lambda: self._study(True)),
+            ("Quiz", "#FCE3EF", "#883859", lambda: self._study(False)),
             ("Briefing", "#FFEBCF", "#90430F", lambda: self._start_studio_note_flow("briefing")),
         ]
         for index, (label, bg, fg, command) in enumerate(tiles):
@@ -3038,6 +3052,19 @@ class LocalNotebookDesktop(tk.Tk):
     def _on_runtime_changed(self, mode: str) -> None:
         self.runtime_mode = mode
         self._refresh_status_async()
+
+    def _open_settings(self) -> None:
+        if not self.selected_notebook:
+            self._open_setup_dialog()
+            return
+
+        def refresh_feedback(enabled: bool, reset: bool) -> None:
+            for child in self.answer_text.winfo_children():
+                if isinstance(child, FeedbackBar):
+                    child.refresh(enabled, reset)
+
+        LearningSettings(self, self.client, self.selected_notebook, self.COLORS,
+                         refresh_feedback, self._open_setup_dialog)
 
     def _open_setup_dialog(
         self,
@@ -3451,7 +3478,7 @@ class LocalNotebookDesktop(tk.Tk):
             return
         if not messagebox.askyesno(
             "Delete source",
-            f"Remove '{source.title}' and its indexed chunks from this notebook?",
+            f"Remove '{source.title}' and its indexed chunks? This also removes study sets citing this source.",
             icon="warning",
             parent=self,
         ):
@@ -3767,6 +3794,11 @@ class LocalNotebookDesktop(tk.Tk):
                     ("source_item",),
                 )
 
+        if answer.learning and answer.citations and answer.backend == "local":
+            bar = FeedbackBar(self.answer_text, self.client, answer, self.COLORS)
+            bar.refresh(self.client.learning_stats(answer.notebook_id)["enabled"])
+            self.answer_text.insert("stream_end", "\n")
+            self.answer_text.window_create("stream_end", window=bar, pady=5)
         self.answer_text.insert("stream_end", "\n", ("md_body",))
         self.answer_text.mark_unset("stream_start", "stream_end", "cursor_mark")
         self.answer_text.see(tk.END)
@@ -4073,6 +4105,11 @@ class LocalNotebookDesktop(tk.Tk):
         updated = self.client.update_slide_deck_theme(deck, theme_id=theme_id)
         self._refresh_studio_outputs()
         return updated
+
+    def _study(self, cards):
+        notebook = self._require_studio_ready()
+        if notebook:
+            StudyWindow(self, self.client.study, notebook, cards)
 
     def _start_studio_note_flow(self, kind: str) -> None:
         nb = self._require_studio_ready()

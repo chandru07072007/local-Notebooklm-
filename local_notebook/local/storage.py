@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import numpy as np
 from local_notebook.config import DB_PATH
-from local_notebook.models import Notebook, Source, Chunk, Podcast, PodcastTurn, SlideDeck, SlideItem, StudioNote
+from local_notebook.models import (
+    Notebook, Source, Chunk, Podcast, PodcastTurn, SlideDeck, SlideItem, StudioNote, RetrievalDecision,
+)
 
 
 class LocalStorage:
@@ -131,7 +133,89 @@ class LocalStorage:
                     FOREIGN KEY (notebook_id) REFERENCES notebooks (id) ON DELETE CASCADE
                 )
             """)
+            cursor.executescript("""
+                CREATE TABLE IF NOT EXISTS study_sets (
+                    id TEXT PRIMARY KEY,
+                    notebook_id TEXT NOT NULL REFERENCES notebooks(id) ON DELETE CASCADE,
+                    data TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS study_by_notebook ON study_sets(notebook_id);
+                CREATE TABLE IF NOT EXISTS study_evidence (
+                    study_id TEXT REFERENCES study_sets(id) ON DELETE CASCADE,
+                    chunk_id TEXT REFERENCES chunks(id) ON DELETE CASCADE,
+                    PRIMARY KEY(study_id, chunk_id)
+                );
+                CREATE TRIGGER IF NOT EXISTS remove_affected_study_sets BEFORE DELETE ON chunks
+                BEGIN
+                    DELETE FROM study_sets WHERE id IN
+                        (SELECT study_id FROM study_evidence WHERE chunk_id=OLD.id);
+                END;
+                CREATE TABLE IF NOT EXISTS learning_settings (
+                    notebook_id TEXT PRIMARY KEY REFERENCES notebooks(id) ON DELETE CASCADE,
+                    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+                );
+                CREATE TABLE IF NOT EXISTS retrieval_feedback (
+                    notebook_id TEXT NOT NULL REFERENCES notebooks(id) ON DELETE CASCADE,
+                    answer_id TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    strategy TEXT NOT NULL,
+                    helpful INTEGER NOT NULL CHECK (helpful IN (0, 1)),
+                    rated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (notebook_id, answer_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_feedback_context
+                    ON retrieval_feedback(notebook_id, category, strategy);
+            """)
             conn.commit()
+
+    def set_learning_enabled(self, notebook_id: str, enabled: bool) -> None:
+        with self._get_connection() as conn, conn:
+            conn.execute("""
+                INSERT INTO learning_settings VALUES (?, ?)
+                ON CONFLICT(notebook_id) DO UPDATE SET enabled=excluded.enabled
+            """, (notebook_id, int(enabled)))
+
+    def reset_learning(self, notebook_id: str) -> None:
+        with self._get_connection() as conn, conn:
+            conn.execute("DELETE FROM retrieval_feedback WHERE notebook_id=?", (notebook_id,))
+
+    def record_feedback(self, notebook_id: str, decision: RetrievalDecision,
+                        helpful: Optional[bool]) -> None:
+        with self._get_connection() as conn, conn:
+            key = (notebook_id, decision.answer_id)
+            if helpful is None:
+                conn.execute("DELETE FROM retrieval_feedback WHERE notebook_id=? AND answer_id=?", key)
+                return
+            conn.execute("BEGIN IMMEDIATE")
+            if not self._learning_enabled(conn, notebook_id):
+                raise ValueError("Learning is disabled for this notebook.")
+            conn.execute("""
+                INSERT INTO retrieval_feedback (notebook_id, answer_id, category, strategy, helpful)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(notebook_id, answer_id) DO UPDATE SET
+                    helpful=excluded.helpful, rated_at=CURRENT_TIMESTAMP
+            """, (*key, decision.category, decision.strategy, int(helpful)))
+
+    @staticmethod
+    def _learning_enabled(conn: sqlite3.Connection, notebook_id: str) -> bool:
+        row = conn.execute("SELECT enabled FROM learning_settings WHERE notebook_id=?",
+                           (notebook_id,)).fetchone()
+        return row is None or bool(row[0])
+
+    def learning_counts(self, notebook_id: str, category: Optional[str] = None
+                        ) -> Tuple[bool, Dict[str, Tuple[int, int]]]:
+        with self._get_connection() as conn:
+            enabled = self._learning_enabled(conn, notebook_id)
+            if category and not enabled:
+                return False, {}
+            query = """SELECT strategy, SUM(helpful), COUNT(*) - SUM(helpful)
+                       FROM retrieval_feedback WHERE notebook_id=?"""
+            params = [notebook_id]
+            if category:
+                query += " AND category=?"
+                params.append(category)
+            rows = conn.execute(query + " GROUP BY strategy", params)
+            return enabled, {name: (wins, losses) for name, wins, losses in rows}
 
     # Notebook CRUD
     def create_notebook(self, title: str, description: str = "", backend: str = "local") -> Notebook:
@@ -505,3 +589,29 @@ class LocalStorage:
             cursor = conn.execute("DELETE FROM studio_notes WHERE id = ?", (note_id,))
             conn.commit()
             return cursor.rowcount > 0
+
+    def save_study(self, deck):
+        with self._get_connection() as conn, conn:
+            conn.execute("""INSERT INTO study_sets VALUES (?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET data=excluded.data
+                WHERE study_sets.notebook_id=excluded.notebook_id""",
+                (deck.id, deck.notebook_id, deck.model_dump_json()))
+            if not conn.execute("SELECT changes()").fetchone()[0]:
+                raise ValueError("Notebook mismatch")
+            conn.execute("DELETE FROM study_evidence WHERE study_id=?", (deck.id,))
+            for chunk in {item.chunk_id for item in deck.items}:
+                if not conn.execute("""INSERT INTO study_evidence
+                    SELECT ?, id FROM chunks WHERE notebook_id=? AND id=?""",
+                    (deck.id, deck.notebook_id, chunk)).rowcount:
+                    raise ValueError("Study source no longer available")
+
+    def list_study(self, notebook_id):
+        from local_notebook.local.revision import StudySet
+        with self._get_connection() as conn:
+            return [StudySet.model_validate_json(row[0]) for row in conn.execute(
+                "SELECT data FROM study_sets WHERE notebook_id=? ORDER BY rowid DESC",
+                (notebook_id,))]
+
+    def delete_study(self, notebook_id, deck_id):
+        with self._get_connection() as conn, conn:
+            conn.execute("DELETE FROM study_sets WHERE notebook_id=? AND id=?", (notebook_id, deck_id))

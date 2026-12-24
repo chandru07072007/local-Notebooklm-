@@ -7,6 +7,7 @@ import requests
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 from local_notebook.models import Chunk
+from local_notebook.local.learning import RetrievalContext
 from local_notebook import config as app_config
 from local_notebook.config import (
     EMBED_BATCH_SIZE,
@@ -27,7 +28,8 @@ class VectorStore:
         self._dense_vectors: Dict[Tuple[str, str], np.ndarray] = {}
         self._dense_available: Optional[bool] = None
 
-    def retrieve(self, query: str, chunks: List[Chunk], top_k: int = 5) -> List[Tuple[Chunk, float]]:
+    def retrieve(self, query: str, chunks: List[Chunk], top_k: int = 5,
+                 context: Optional[RetrievalContext] = None) -> List[Tuple[Chunk, float]]:
         """Retrieves chunks with calibrated local hybrid dense/sparse scoring."""
         if not chunks or not query.strip():
             return []
@@ -51,10 +53,12 @@ class VectorStore:
         if float(np.max(sparse_clamped)) <= 0.01 and float(np.max(dense_clamped)) < MIN_DENSE_MATCH:
             return []
 
-        scores = (
-            HYBRID_SPARSE_WEIGHT * sparse_clamped
-            + HYBRID_DENSE_WEIGHT * dense_clamped
-        )
+        dense_weight, sparse_weight = HYBRID_DENSE_WEIGHT, HYBRID_SPARSE_WEIGHT
+        if context is not None and self.storage is not None:
+            enabled, counts = self.storage.learning_counts(notebook_id, context.category)
+            if enabled:
+                dense_weight, sparse_weight = context.select(counts)
+        scores = sparse_weight * sparse_clamped + dense_weight * dense_clamped
         ranked_indices = np.argsort(scores)[::-1]
         results: List[Tuple[Chunk, float]] = []
         for idx in ranked_indices:

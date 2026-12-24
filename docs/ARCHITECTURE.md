@@ -156,7 +156,7 @@ flowchart LR
     EMB --> DBEMB[("SQLite chunk_embeddings")]
 
     Q["User Query + History (max 6 turns)"] --> CTX["Query Contextualizer"]
-    CTX --> FUSE["Hybrid Scorer (0.65 Dense Cosine + 0.35 TF-IDF)"]
+    CTX --> FUSE["Adaptive hybrid scorer"]
     DBEMB --> FUSE
     DB --> FUSE
     FUSE -->|"Dense < 0.60 and no lexical match"| ABSTAIN["Clean Abstention (Zero Hallucination)"]
@@ -167,11 +167,19 @@ flowchart LR
 1. **Chunking**: Extractors preserve page boundaries (`pypdf`) and paragraph breaks (HTML/Markdown), splitting along word boundaries (`CHUNK_SIZE=600`, `CHUNK_OVERLAP=100`).
 2. **Embedding Persistence**: Chunks embed in batches (`EMBED_BATCH_SIZE=32`) via Ollama `/api/embed` (`nomic-embed-text`) and persist into `chunk_embeddings`. If Ollama is unavailable at ingest time, retrieval degrades gracefully to TF-IDF.
 3. **Hybrid Scoring**:
-   - Dense cosine scores and sparse scikit-learn TF-IDF similarities are combined using `HYBRID_DENSE_WEIGHT=0.65` and `HYBRID_SPARSE_WEIGHT=0.35`.
+   - Dense cosine scores and sparse scikit-learn TF-IDF similarities default to a mix using `HYBRID_DENSE_WEIGHT=0.65` and `HYBRID_SPARSE_WEIGHT=0.35`.
    - When `MIN_DENSE_MATCH=0.60` is unmet on dense vectors without lexical support, irrelevant queries abstain cleanly rather than hallucinating.
 4. **Multi-Turn & Live Telemetry**: `GroundedRAG.generate_answer` maintains up to `_MAX_HISTORY_TURNS=6` prior turns for follow-up query contextualization, streams tokens from Ollama `/api/chat`, emits structured step events (`understanding`, `searching`, `generating`, `verifying`), and validates emitted `[n]` citation indices against retrieved `Chunk` references.
 
 ---
+
+### Adaptive passage ranking
+
+Local chat classifies the original question with English keyword rules into comparison, summary, explanatory or factual (the fallback). A request-local context carries the decision through both retrieval adapter paths. The rewritten follow-up query still drives the search.
+
+Each notebook and category starts with its configured dense and sparse weights (normally 65/35). Once rated, Thompson sampling draws from a Beta(1 + helpful, 1 + unhelpful) posterior for every strategy and picks the highest sample. Alternatives use semantic/keyword percentages of 85/15, 50/50 and 25/75. Search thresholds and citation checks still apply. Google queries, empty results, keyword-only fallback and uncited answers produce no rating controls.
+
+SQLite creates `learning_settings` and `retrieval_feedback` on first launch or upgrade. One row per notebook and answer allows edits and undo. Counts come directly from current ratings, so resetting requires no model files. Deleting the notebook cascades to both tables. Settings ranks rated strategies by posterior mean across categories and displays no leader before the first positive rating. The helpful percentage uses raw counts.
 
 ## 4. AI Studio & OOXML Export Pipeline (`brand_themes.py`, `slide_deck.py`, `studio.py`)
 
@@ -231,3 +239,9 @@ flowchart TD
 
 - **Auth (`auth.py`)**: Extracts and validates `SID`, `HSID`, `SSID`, `SAPISID`, and runtime `SNlM0e` CSRF tokens via interactive Playwright Chromium login, raw header strings, or cookie JSON files (`~/.local_notebook/google_session.json`).
 - **RPC Serialization (`rpc.py`, `identifiers.py`)**: Serializes payloads for `https://notebooklm.google.com/_/LabsTailwindUi/data/batchexecute` and merges runtime ID overrides from `NOTEBOOKLM_RPC_OVERRIDES` or `~/.local_notebook/rpc_overrides.json`.
+
+## Local study sessions
+
+StudyService selects indexed passages by notebook, source and optional topic overlap. The study adapter uses the loopback Ollama HTTP API without proxies or redirects and filters remote and embedding models. Parameter size and advertised context determine batch limits. Schema-constrained generation retries with a single plain JSON item before creating source-only flashcards or MCQs. Study input excludes common page furniture using source-specific page boundary checks. Nested HTML header, footer and navigation tags are ignored on import. MCQs require four distinct options and one answer present in the quoted text. The app checks answer structure, option uniqueness and literal evidence. It does not verify semantic entailment.
+
+StudySet persists session order, responses, deadline, item schedules and score history as JSON in study_sets. A study_evidence join table links the set to every cited chunk. Deleting a referenced chunk invalidates its entire set. Study and retrieval feedback are independent. The desktop polls a worker queue and checks cancellation between model calls.

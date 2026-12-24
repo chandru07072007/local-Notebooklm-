@@ -13,6 +13,10 @@ class HybridClient:
         self.auth = GoogleAuthManager()
         self.google = GoogleNotebookLMClient(self.auth)
 
+    @property
+    def study(self):
+        return self.local.study
+
     def create_notebook(self, title: str, description: str = "", backend: Literal["local", "google"] = "local") -> Notebook:
         if backend == "google":
             return self.google.create_notebook(title)
@@ -77,6 +81,18 @@ class HybridClient:
         if backend == "google":
             return self.google.query(notebook_id, question)
         return self.local.query(notebook_id, question, top_k=top_k, history=history, on_event=on_event)
+
+    def record_feedback(self, answer: Answer, helpful: Optional[bool]) -> None:
+        self.local.record_feedback(answer, helpful)
+
+    def learning_stats(self, notebook_id: str) -> Dict[str, Any]:
+        return self.local.learning_stats(notebook_id)
+
+    def set_learning_enabled(self, notebook_id: str, enabled: bool) -> None:
+        self.local.set_learning_enabled(notebook_id, enabled)
+
+    def reset_learning(self, notebook_id: str) -> None:
+        self.local.reset_learning(notebook_id)
 
     def generate_podcast(
         self,

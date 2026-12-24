@@ -1,7 +1,7 @@
 # Local Notebook
 
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/downloads/)
-[![Tests](https://img.shields.io/badge/tests-45%20passed-brightgreen.svg)](tests/)
+[Test suite](tests/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 Local-first grounded research workspace, CLI, and native desktop application paired with an optional reverse-engineered Google NotebookLM transport layer.
@@ -20,7 +20,7 @@ flowchart TD
 
     subgraph Local["Local Offline Stack (SQLite + Ollama)"]
         LE --> P["Multi-Format Parsers (PDF, MD, TXT, URL)"]
-        LE --> VS["Hybrid VectorStore (0.65 Dense + 0.35 TF-IDF)"]
+        LE --> VS["Hybrid VectorStore with adaptive retrieval"]
         LE --> RAG["GroundedRAG (/api/chat + [1][2] Citations)"]
         LE --> ST["AI Studio (Storyboards, PPTX/PDF, Study Guides)"]
         LE --> BS["Bootstrap Wizard (Native/Docker + Model Reuse)"]
@@ -49,7 +49,7 @@ Deep architectural specifications:
 | **Grounded Q&A** | `GroundedRAG` streaming `/api/chat` (`qwen2.5:7b` default, `qwen2.5:3b` low-VRAM tier) with multi-turn query rewriting | Markdown responses with verified `[1]`, `[1, 2]` citation tokens mapped to source excerpts |
 | **AI Studio & Exports** | 3-angle storyboard critique, 10 locked `BrandTheme` masters, borderless vector diagrams, and OOXML validation (`SlideDeckGenerator.validate_pptx`) | Editable 16:9 `.pptx`, presentation `.pdf`, standalone `.html`, `.md`, and Study Guide / Briefing / FAQ `.pdf` (`reportlab`) |
 | **Audio Overview** | 2-host conversational script synthesis (`VOICE_HOST_1` / `VOICE_HOST_2`) via `edge-tts` | `.mp3` saved under `~/.local_notebook/podcasts` |
-| **Desktop Workspace** | Native Tkinter workbench (`desktop.py`) with GFM Markdown + Pygments syntax highlighting, live indexing progress, and collapsible RAG traces | Standalone executable (`LocalNotebook.exe`) & Windows installer (`LocalNotebookSetup-0.1.1.exe`) |
+| **Desktop Workspace** | Native Tkinter workbench (`desktop.py`) with GFM Markdown + Pygments syntax highlighting, live indexing progress, and collapsible RAG traces | Standalone executable (`LocalNotebook.exe`) & Windows installer (`LocalNotebookSetup-0.3.1.exe`) |
 | **Setup & Model Reuse** | 4-step wizard (`local_notebook.local.bootstrap`) probing SQLite, host/Docker Ollama, GPU VRAM (`nvidia-smi`), and installed models | Automatically adopts existing local chat/embedding models (`_apply_detected_models`) to avoid redundant multi-GB downloads |
 | **Google Transport** | Reverse-engineered `batchexecute` RPC encoder/decoder, session cookie auth (`SID`, `HSID`, `SSID`, `SAPISID`, `SNlM0e`), and runtime `rpc_overrides.json` | Remote notebook sync (`sync`), listing, querying, and Google Audio Overview triggers via `--backend google` |
 
@@ -149,6 +149,32 @@ for c in answer.citations:
 
 ---
 
+## Study Studio in 0.3.1
+
+Open a local notebook with indexed sources. Select **Studio > Flashcards** or **Quiz**, then **Create new**. Pick the sources, topic, difficulty, count and local model. Auto prefers the configured Ollama chat model. Source only builds flashcards or four-option MCQs directly from the text, even without Ollama. No study request downloads a model. To work fully offline, index local files and install any desired model beforehand.
+
+- Flip cards and choose Got it or Missed it. Review due includes new cards. Misses return after ten minutes. Consecutive successes schedule reviews after 1, 3, 7, 14 and 30 days.
+- Practice gives immediate feedback. Exam shows explanations at the end. A timer runs even when the window closes. Resume checks the deadline. New quizzes use four options and one correct answer. Each correct answer earns one mark. Incorrect and unanswered questions earn zero and are counted separately. Existing quizzes retain their original formats.
+- Retry missed items or turn them into flashcards. Adaptive difficulty uses previous accuracy for the selected material. Export a CSV or select TSV for two-field Anki text import.
+- Generated quotes must occur in the selected passage. Check the cited text because models can still misinterpret it. If generation fails or yields too few valid questions, the app labels source-only questions. Quiz answer keys must appear in their supporting excerpts. Study generation filters common page numbers, repeated running headers and footers, and Markdown headings. Unusual layouts can still leave stray text. Short sources may produce fewer items than requested.
+- Study history is separate from answer ratings. Deleting a source removes complete study sets that cite it, including their progress. Export any sets you want to keep first.
+
+## Learn from answer ratings
+
+Open a local notebook with indexed sources and ask a question. Choose **Helpful** or **Not helpful** below a cited answer. Changing the vote replaces it. **Undo** removes it. Ratings are optional and are available when both semantic and keyword search ran.
+
+**Settings → Learning** shows the rated answer count, helpful percentage and best-performing strategy in this notebook. Pause learning to use the configured search weights and keep your history. Reset learning to erase ratings without clearing sources or chat. **System setup** remains available from Settings or the Ollama indicator.
+
+Learning starts enabled. Each question category starts with the configured search mix. After you rate an answer, the app tries different mixes for that category and favors those with better feedback over time. This adjusts passage ranking only. Ollama model weights stay unchanged.
+
+Feedback stays in local SQLite storage. Each rating contains the notebook and answer IDs, question category, search strategy, vote and timestamp. No question or answer text is copied into the feedback table.
+
+```powershell
+$notebookId = "replace-with-your-notebook-id"
+local-notebook ask $notebookId "What are the key findings?" --rate
+local-notebook learning $notebookId
+```
+
 ## Configuration Reference
 
 Environment variables override persisted values in `~/.local_notebook/settings.json`. Key defaults in `local_notebook/config.py`:
@@ -185,7 +211,7 @@ winget install -e --id JRSoftware.InnoSetup   # Optional: builds Setup.exe
 python packaging/build.py
 ```
 
-Outputs `dist/LocalNotebook/LocalNotebook.exe` (and `LocalNotebookSetup-0.1.1.exe` when `ISCC.exe` is present).
+Outputs `dist/LocalNotebook/LocalNotebook.exe` (and `LocalNotebookSetup-0.3.1.exe` when `ISCC.exe` is present).
 
 ---
 

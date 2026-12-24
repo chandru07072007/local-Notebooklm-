@@ -15,23 +15,23 @@ class HTMLTextExtractor(HTMLParser):
         "p", "div", "section", "article", "blockquote",
         "li", "br", "h1", "h2", "h3", "h4", "h5", "h6",
     })
-    _IGNORE_TAGS = frozenset({"script", "style", "noscript", "header", "footer", "nav"})
+    _IGNORE_TAGS = frozenset({"head", "script", "style", "noscript", "header", "footer", "nav"})
 
     def __init__(self):
         super().__init__()
         self.reset()
         self.fed = []
-        self._ignore = False
+        self._ignore = 0
 
     def handle_starttag(self, tag, attrs):
         if tag in self._IGNORE_TAGS:
-            self._ignore = True
+            self._ignore += 1
         elif not self._ignore and tag in self._BLOCK_TAGS:
             self.fed.append("\n\n")
 
     def handle_endtag(self, tag):
         if tag in self._IGNORE_TAGS:
-            self._ignore = False
+            self._ignore = max(0, self._ignore - 1)
         elif not self._ignore and tag in self._BLOCK_TAGS:
             self.fed.append("\n\n")
 

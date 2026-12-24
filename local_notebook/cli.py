@@ -1,6 +1,7 @@
 """Rich Command-Line Interface for Local and Reverse-Engineered NotebookLM."""
 import sys
 import typer
+import click
 from typing import Optional
 from rich.console import Console
 from rich.table import Table
@@ -201,10 +202,22 @@ def source_list(
     console.print(table)
 
 
+@app.command("learning")
+def learning(notebook_id: str = typer.Argument(..., help="Local notebook ID")):
+    """Show this notebook's local retrieval feedback summary."""
+    if not client.local.get_notebook(notebook_id):
+        raise typer.BadParameter("Local notebook not found")
+    stats = client.learning_stats(notebook_id)
+    status = "enabled" if stats["enabled"] else "paused"
+    console.print(f"Learning {status} | Rated answers: {stats['total']} | Helpful: {stats['helpful']}")
+    console.print(f"Most successful strategy: {stats['best_strategy'] or 'No positive ratings yet'}")
+
+
 @app.command("ask")
 def ask(
     notebook_id: str = typer.Argument(..., help="Notebook ID to query"),
     question: str = typer.Argument(..., help="Question to ask based on notebook sources"),
+    rate: bool = typer.Option(False, "--rate", help="Offer to rate the answer after it is displayed"),
     backend: str = typer.Option("local", "--backend", "-b", help="Backend: 'local' or 'google'")
 ):
     """Queries notebook with grounded answers and inline citations."""
@@ -228,6 +241,13 @@ def ask(
                     f"[dim]\"{cite.snippet.strip()}\"[/dim]"
                 )
             console.print()
+        if rate and answer.learning:
+            vote = typer.prompt("Helpful? [y/n/skip]", default="skip").strip().lower()
+            if vote in ("y", "yes", "n", "no"):
+                client.record_feedback(answer, vote in ("y", "yes"))
+                console.print("Feedback saved.")
+        elif rate:
+            console.print("Rating unavailable for this answer.")
     except Exception as e:
         console.print(f"[red]Error during query: {e}[/red]")
 
@@ -422,6 +442,43 @@ def sync_notebook(
         console.print(f"[green][OK] Successfully mirrored Google notebook to local ID: [bold]{local_nb.id}[/bold][/green]")
     except Exception as e:
         console.print(f"[red]Error syncing notebook: {e}[/red]")
+
+
+@app.command("study")
+def study(notebook_id: str, kind: str = "card", count: int = 10, model: str = "Auto",
+          topic: str = "", source: Optional[str] = None, level: str = "Adaptive",
+          instructions: str = "", export: Optional[str] = None, play: bool = False):
+    """Create flashcards (--kind card) or single-answer MCQs (--kind choice)."""
+    try:
+        deck = client.study.generate(notebook_id, kind=kind, count=count, model=model,
+                                     topic=topic, sources=[source] if source else None,
+                                     level=level.title(), instructions=instructions)
+        typer.echo(f"Saved {len(deck.items)} items: {deck.title} ({deck.id})")
+        if deck.notice:
+            typer.echo(deck.notice)
+        if export:
+            deck.export(export)
+        while play and deck.current:
+            item = deck.current
+            typer.echo(item.question)
+            for index, option in enumerate(item.options, 1):
+                typer.echo(f"{index}. {option}")
+            if item.kind == "card":
+                typer.prompt("Press Enter to reveal", default="", show_default=False)
+                typer.echo(item.answers[0])
+                ok = typer.confirm("Got it?")
+                deck.submit(["Got it" if ok else "Missed"], ok)
+            else:
+                pick = typer.prompt("Select one option (1-4)", type=click.IntRange(1, 4))
+                values = [item.options[pick-1]]
+                typer.echo("Correct (+1)" if deck.submit(values) else "Incorrect (0). Answer: " + item.answers[0])
+            client.study.storage.save_study(deck)
+            typer.echo(f"{item.explanation}\n{item.source}: {item.quote}")
+        if play:
+            typer.echo(f"Score: {sum(deck.results)}/{len(deck.results)}")
+    except (OSError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1)
 
 
 def main():

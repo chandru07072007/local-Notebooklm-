@@ -10,6 +10,7 @@ from local_notebook.config import (
 from local_notebook.models import Notebook, Source, Answer, ChatTurn, Podcast, SlideDeck, StoryboardAngle, StudioNote
 from local_notebook.local.bootstrap import inspect_environment
 from local_notebook.local.storage import LocalStorage
+from local_notebook.local.study import StudyService
 from local_notebook.local.parsers import DocumentParser
 from local_notebook.local.vector_store import VectorStore
 from local_notebook.local.rag import GroundedRAG
@@ -21,6 +22,7 @@ from local_notebook.local.studio import StudioNoteGenerator
 class LocalEngine:
     def __init__(self, db_path: Optional[Path] = None):
         self.storage = LocalStorage(db_path)
+        self.study = StudyService(self.storage)
         self.vector_store = VectorStore(self.storage)
         self.rag = GroundedRAG(self.vector_store)
         self.podcast_generator = AudioOverviewGenerator()
@@ -190,6 +192,33 @@ class LocalEngine:
             history=history,
             on_event=on_event,
         )
+
+    def record_feedback(self, answer: Answer, helpful: Optional[bool]) -> None:
+        """Set, change or undo (None) the rating of a grounded local answer."""
+        if answer.backend != "local" or not answer.citations or not answer.learning:
+            raise ValueError("This answer is not eligible for retrieval feedback.")
+        self.storage.record_feedback(answer.notebook_id, answer.learning, helpful)
+
+    def set_learning_enabled(self, notebook_id: str, enabled: bool) -> None:
+        self.storage.set_learning_enabled(notebook_id, enabled)
+
+    def reset_learning(self, notebook_id: str) -> None:
+        self.storage.reset_learning(notebook_id)
+
+    def learning_stats(self, notebook_id: str) -> Dict[str, Any]:
+        enabled, counts = self.storage.learning_counts(notebook_id)
+        total = sum(sum(pair) for pair in counts.values())
+        helpful = sum(pair[0] for pair in counts.values())
+
+        def success(name: str) -> float:
+            wins, losses = counts[name]
+            return (wins + 1) / (wins + losses + 2)
+
+        return {
+            "enabled": enabled, "total": total, "helpful": helpful,
+            "helpful_percent": round(100 * helpful / total, 1) if total else None,
+            "best_strategy": max(counts, key=success) if helpful else None,
+        }
 
     def generate_audio_overview(self, notebook_id: str, output_path: Optional[str] = None) -> Podcast:
         notebook = self.storage.get_notebook(notebook_id)

@@ -31,7 +31,8 @@ Invoke via installed entry point `local-notebook` or module execution `python -m
 
 | Command | Arguments & Options | Behavior |
 |---|---|---|
-| `ask <notebook_id> <question>` | `--backend, -b` (`local` \| `google`) | Executes grounded RAG query and prints formatted Markdown answer + `[n]` citations |
+| `learning <notebook_id>` | — | Shows local learning status, rating counts and most successful strategy |
+| `ask <notebook_id> <question>` | `--rate` prompts for y, n or skip after eligible answers.<br>`--backend, -b` (`local` \| `google`) | Executes grounded RAG query and prints formatted Markdown answer + `[n]` citations |
 | `chat <notebook_id>` | `--backend, -b` (`local` \| `google`) | Opens multi-turn interactive REPL (`clear` resets turn history; `exit` / `quit` / `q` exits) |
 
 ### AI Studio & Audio Exports
@@ -115,6 +116,20 @@ podcast = client.generate_podcast(nb.id)
 
 ---
 
+### Local retrieval feedback
+
+Both `LocalEngine` and `HybridClient` expose these operations. The optional `Answer.learning` field carries a retrieval decision with `answer_id`, `category` and `strategy`. Keep the original answer when changing or undoing a rating.
+
+```python
+answer = client.query(notebook_id, "Compare the proposed solutions.")
+if answer.learning:
+    client.record_feedback(answer, True)   # Helpful
+    # Pass False to change the rating or None to undo it.
+stats = client.learning_stats(notebook_id)
+```
+
+Call `set_learning_enabled(notebook_id, False)` to pause or pass `True` to resume. `reset_learning(notebook_id)` clears votes and preserves the enabled setting. A missing decision indicates that the answer cannot be rated. New ratings while paused and ratings for ineligible answers raise `ValueError`.
+
 ## 3. Environment & Runtime Precedence (`local_notebook/config.py`)
 
 Configuration resolves in strict order: **Environment variable > `~/.local_notebook/settings.json` > built-in default**.
@@ -140,3 +155,19 @@ Configuration resolves in strict order: **Environment variable > `~/.local_noteb
 | `LOCAL_NOTEBOOK_MIN_DENSE_MATCH` | `0.60` | Minimum cosine score before abstaining |
 | `LOCAL_NOTEBOOK_LOCAL_ONLY` | `1` | Set `0`/`false`/`no` to opt into cloud `GEMINI_API_KEY` / `OPENAI_API_KEY` |
 | `VOICE_HOST_1` / `VOICE_HOST_2` | `en-US-GuyNeural` / `en-US-JennyNeural` | Edge-TTS voice IDs for podcast hosts |
+
+## Study Studio
+
+```powershell
+local-notebook study $notebookId --kind card --count 10 --play
+local-notebook study $notebookId --kind choice --topic "photosynthesis" --level medium --export quiz.csv
+local-notebook study $notebookId --model "Source only" --export cards.tsv
+```
+
+Use card for flashcards or choice for four-option single-answer MCQs. The quiz, mcq and legacy mixed aliases all generate single-answer MCQs. Use --source with a single source ID, --instructions for AI guidance or --model with an installed chat tag. Sets are saved automatically and can be resumed in Studio.
+
+```python
+deck = client.study.generate(notebook_id, kind="choice", sources=[source_id],
+                             level="Adaptive", mode="Exam", minutes=15)
+saved = client.local.storage.list_study(notebook_id)
+```
