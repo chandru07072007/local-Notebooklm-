@@ -7,6 +7,9 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+QUIZ_TYPES = {"choice": "Multiple Choice", "boolean": "True / False",
+              "blank": "Fill in the Blank", "matching": "Matching", "mixed": "Mixed Quiz"}
+
 
 def normalize(text):
     return " ".join(text.casefold().split()).rstrip(".")
@@ -17,6 +20,7 @@ class Item(BaseModel):
     question: str
     answers: list[str]
     options: list[str] = Field(default_factory=list)
+    terms: list[str] = Field(default_factory=list)
     explanation: str
     quote: str
     source: str
@@ -28,8 +32,21 @@ class Item(BaseModel):
     attempts: int = 0
     hits: int = 0
 
+    def prompt_text(self):
+        parts = [self.question, *self.terms]
+        if self.options:
+            parts.append("(" + " / ".join(self.options) + ")")
+        return " ".join(parts)
+
+    def answer_text(self):
+        if self.terms:
+            return " | ".join(f"{term} → {answer}" for term, answer in zip(self.terms, self.answers))
+        return " / ".join(self.answers)
+
     def correct(self, response):
-        if self.kind == "choice":
+        if self.kind == "matching":
+            return response == self.answers
+        if self.kind in ("choice", "boolean"):
             return (len(response) == len(self.answers) == 1 and response[0] in self.options
                     and normalize(response[0]) == normalize(self.answers[0]))
         return {normalize(x) for x in response} == {normalize(x) for x in self.answers}
@@ -76,8 +93,12 @@ class StudySet(BaseModel):
         if item.kind != "card":
             if self.deadline and time.time() >= self.deadline:
                 response = []
-            elif item.kind == "choice" and (len(response) != 1 or response[0] not in item.options):
+            elif item.kind in ("choice", "boolean") and (len(response) != 1 or response[0] not in item.options):
                 raise ValueError("Select exactly one listed option.")
+            elif item.kind == "matching" and sorted(response) != sorted(item.options):
+                raise ValueError("Use each match exactly once.")
+            elif item.kind == "blank" and (len(response) != 1 or not response[0].strip()):
+                raise ValueError("Enter one answer.")
             passed = item.correct(response)
         else:
             passed = item.correct(response) if rating is None else rating
@@ -103,10 +124,7 @@ class StudySet(BaseModel):
             if not anki:
                 writer.writerow(["Question", "Answer", "Source", "Evidence"])
             for item in self.items:
-                front = item.question
-                if item.options:
-                    front += " (" + " / ".join(item.options) + ")"
-                fields = [front, " / ".join(item.answers), item.source, item.quote]
+                fields = [item.prompt_text(), item.answer_text(), item.source, item.quote]
                 if anki:
                     fields = [fields[0], " | ".join(fields[1:])]
                 clean = [" ".join(x.split()) for x in fields]

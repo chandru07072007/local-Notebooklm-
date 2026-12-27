@@ -164,7 +164,9 @@ local-notebook study $notebookId --kind choice --topic "photosynthesis" --level 
 local-notebook study $notebookId --model "Source only" --export cards.tsv
 ```
 
-Use card for flashcards or choice for four-option single-answer MCQs. The quiz, mcq and legacy mixed aliases all generate single-answer MCQs. Use --source with a single source ID, --instructions for AI guidance or --model with an installed chat tag. Sets are saved automatically and can be resumed in Studio.
+Use `card` for flashcards, `choice` (aliases `quiz` and `mcq`) for four-option questions, `boolean` for true/false, `blank` for fill-in-the-blank, or `matching` for pairs. `mixed` now cycles through all four formats, starting with multiple choice. For example, run `local-notebook study $notebookId --kind mixed --count 8 --model "Source only" --play`. Enter one numbered option per matching prompt, using each number once.
+
+Use --source with a single source ID, --instructions for AI guidance or --model with an installed chat tag. Sets are saved automatically and can be resumed in Studio.
 
 ```python
 deck = client.study.generate(notebook_id, kind="choice", sources=[source_id],

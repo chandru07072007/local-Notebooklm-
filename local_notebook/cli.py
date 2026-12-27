@@ -448,7 +448,7 @@ def sync_notebook(
 def study(notebook_id: str, kind: str = "card", count: int = 10, model: str = "Auto",
           topic: str = "", source: Optional[str] = None, level: str = "Adaptive",
           instructions: str = "", export: Optional[str] = None, play: bool = False):
-    """Create flashcards (--kind card) or single-answer MCQs (--kind choice)."""
+    """Study with --kind card, choice, boolean, blank, matching or mixed."""
     try:
         deck = client.study.generate(notebook_id, kind=kind, count=count, model=model,
                                      topic=topic, sources=[source] if source else None,
@@ -469,9 +469,18 @@ def study(notebook_id: str, kind: str = "card", count: int = 10, model: str = "A
                 ok = typer.confirm("Got it?")
                 deck.submit(["Got it" if ok else "Missed"], ok)
             else:
-                pick = typer.prompt("Select one option (1-4)", type=click.IntRange(1, 4))
-                values = [item.options[pick-1]]
-                typer.echo("Correct (+1)" if deck.submit(values) else "Incorrect (0). Answer: " + item.answers[0])
+                if item.kind == "blank":
+                    values = [typer.prompt("Missing word or phrase").strip()]
+                    while not values[0]:
+                        values = [typer.prompt("Enter an answer").strip()]
+                else:
+                    values = []
+                    for term in item.terms or ["Select one option"]:
+                        pick = typer.prompt(term, type=click.IntRange(1, len(item.options)))
+                        while item.options[pick - 1] in values:
+                            pick = typer.prompt("Select an unused option", type=click.IntRange(1, len(item.options)))
+                        values.append(item.options[pick - 1])
+                typer.echo("Correct (+1)" if deck.submit(values) else "Incorrect (0). Answer: " + item.answer_text())
             client.study.storage.save_study(deck)
             typer.echo(f"{item.explanation}\n{item.source}: {item.quote}")
         if play:

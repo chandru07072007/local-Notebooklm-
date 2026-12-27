@@ -238,8 +238,8 @@ def test_multiple_source_coverage(setup):
     assert {c.source_id for _, c, _ in passages(chunks, "", 45)[:2]} == {source.id, other.id}
 
 
-@pytest.mark.parametrize("kind", ["boolean", "short", "multiple", "scenario", "blank"])
-def test_only_mcqs(setup, kind):
+@pytest.mark.parametrize("kind", ["short", "multiple", "scenario"])
+def test_unsupported_formats(setup, kind):
     service, nb, _ = setup
     with pytest.raises(ValueError, match="MCQs"):
         service.generate(nb.id, kind=kind, model="Source only")
@@ -306,3 +306,109 @@ def test_key_must_appear_in_evidence():
                quote=TEXT.split(". ")[1], explanation="Source.")
     with pytest.raises(ValueError, match="supporting excerpt"):
         validate(raw, "choice", TEXT)
+
+
+def test_mixed_offline_roundtrip(setup, tmp_path):
+    service, nb, _ = setup
+    deck = service.generate(nb.id, kind="mixed", model="Source only", count=4)
+    assert [i.kind for i in deck.items] == ["choice", "boolean", "blank", "matching"]
+    for item in deck.items:
+        assert item.quote in TEXT
+        with pytest.raises(ValueError):
+            deck.submit([])
+        if item.kind == "matching":
+            with pytest.raises(ValueError):
+                deck.submit([item.answers[0]] * 2)
+            assert not deck.submit(item.answers[::-1])
+        else:
+            assert deck.submit(["  " + item.answers[0].upper() + ". "] if item.kind == "blank" else item.answers)
+        service.storage.save_study(deck)
+        deck, = service.storage.list_study(nb.id)
+    assert deck.marks() == (3, 1, 0)
+    deck.start(deck.missed())
+    assert deck.submit(deck.current.answers)
+    for ext in ("csv", "tsv"):
+        path = tmp_path / ("quiz." + ext)
+        deck.export(path)
+        assert deck.items[-1].answer_text() in path.read_text(encoding="utf-8")
+
+
+def test_mixed_model(setup, monkeypatch):
+    import json
+    service, nb, _ = setup
+    monkeypatch.setattr(model_adapter, "installed", lambda: {"test": {}})
+    quote = TEXT.split(". ")[0]
+    drafts = iter([
+        dict(question="What is converted?", answers=["sunlight"], distractors=["air", "soil", "water"]),
+        dict(question=quote.replace("sunlight", "water"), answers=["False"]),
+        dict(question=quote.replace("sunlight", "____"), answers=["sunlight"]),
+        dict(question="Match each term to its role.", terms=["Photosynthesis", "Chlorophyll"],
+             answers=["converts sunlight", "absorbs sunlight"], quote=TEXT)
+    ])
+
+    def respond(route, data, timeout):
+        item = dict(quote=quote, explanation="See the cited source.")
+        item.update(next(drafts))
+        return {"message": {"content": json.dumps({"items": [item]})}}
+
+    monkeypatch.setattr(model_adapter, "api", respond)
+    deck = service.generate(nb.id, kind="mixed", count=4, model="test")
+    for item in deck.items:
+        assert item.origin == "test" and deck.submit(item.answers)
+
+
+def test_mixed_batches_are_counted_per_format(setup, monkeypatch):
+    service, nb, _ = setup
+    monkeypatch.setattr(model_adapter, "installed", lambda: {"test": {}})
+    calls = []
+
+    def ask(self, text, kind, batch, *args):
+        calls.append(kind)
+        if kind == "blank":
+            quote = TEXT.split(". ")[calls.count(kind) - 1]
+            return [dict(question="What word is missing?", quote=f'"{quote}"',
+                         answers=["sunlight"], explanation="The energy source.")]
+        return []
+
+    monkeypatch.setattr(model_adapter.Generator, "ask", ask)
+    deck = service.generate(nb.id, kind="mixed", count=8, model="test")
+    blanks = [item for item in deck.items if item.kind == "blank"]
+    assert len(blanks) == 2 and all(i.origin == "test" and "____" in i.question for i in blanks)
+
+
+@pytest.mark.parametrize("kind,inputs", [("blank", "photosynthesis\n"), ("boolean", "1\n"), ("matching", "1\n2\n")])
+def test_quiz_cli(setup, monkeypatch, kind, inputs):
+    from local_notebook import cli
+    service, nb, _ = setup
+    monkeypatch.setattr(cli.client.local, "study", service)
+    result = CliRunner().invoke(cli.app, ["study", nb.id, "--model", "Source only", "--kind", kind,
+                                          "--count", "1", "--play"], input=inputs)
+    assert result.exit_code == 0, result.output
+    assert "Score:" in result.output
+
+
+@pytest.mark.parametrize("kind", ["boolean", "blank", "matching"])
+def test_new_controls(setup, kind):
+    service, nb, _ = setup
+    deck = service.generate(nb.id, kind=kind, count=1, model="Source only")
+    item = deck.current
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        win = StudyWindow(root, service, nb, False)
+        win.play(deck)
+        controls = win.body.winfo_children()
+        children = [w for row in controls for w in row.winfo_children()]
+        if kind == "boolean":
+            next(w for w in controls if isinstance(w, tk.Radiobutton) and w.cget("value") == item.answers[0]).invoke()
+        elif kind == "blank":
+            next(w for w in children if w.winfo_class() == "TEntry").insert(0, item.answers[0])
+        else:
+            combos = [w for w in children if w.winfo_class() == "TCombobox"]
+            for box, answer in zip(combos, item.answers):
+                box.current(item.options.index(answer))
+        next(w for w in children if w.winfo_class() == "TButton" and w.cget("text") == "Submit answer").invoke()
+        assert deck.results == [True]
+        win.close()
+    finally:
+        root.destroy()

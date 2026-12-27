@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from local_notebook.local.model_adapter import installed
-from local_notebook.local.revision import StudySet
+from local_notebook.local.revision import QUIZ_TYPES, StudySet
 from local_notebook.local.study import LEVELS
 
 INK = "#192944"
@@ -161,7 +161,9 @@ class StudyWindow(tk.Toplevel):
         count = self.field("Items (1–100)", "10")
         level = self.field("Difficulty", "Adaptive", ["Adaptive", *LEVELS])
         if not self.cards:
-            self.label("4 choices per question   /   1 correct answer   /   1 mark each", 10, TEAL, True)
+            formats = {label: key for key, label in QUIZ_TYPES.items()}
+            question_type = self.field("Question type", QUIZ_TYPES["choice"], list(formats))
+            self.label("1 mark per question. Matching requires every pair to be correct.", 10, TEAL, True)
             mode = self.field("Feedback", "Practice", ["Practice", "Exam"])
             minutes = self.field("Minutes (0 = off)", "0")
         self.label("Auto uses an installed chat model. Source only uses the original text without AI.", 10, MUTED)
@@ -172,7 +174,7 @@ class StudyWindow(tk.Toplevel):
                               model=model.get(), count=int(count.get()), level=level.get(),
                               sources=[sources[i].id for i in box.curselection()])
                 if not self.cards:
-                    kwargs.update(kind="choice", mode=mode.get(), minutes=int(minutes.get()))
+                    kwargs.update(kind=formats[question_type.get()], mode=mode.get(), minutes=int(minutes.get()))
             except ValueError:
                 messagebox.showerror("Invalid settings", "Use whole numbers for items and minutes.", parent=self)
                 return
@@ -239,7 +241,7 @@ class StudyWindow(tk.Toplevel):
             return
         self.page(d.title)
         item = d.current
-        info = self.label(f"{len(d.results)+1} / {len(d.order)}    ·    {item.kind.title()}    ·    "
+        info = self.label(f"{len(d.results)+1} / {len(d.order)}    ·    {QUIZ_TYPES.get(item.kind, item.kind.title())}    ·    "
                           f"{item.origin}    ·    {d.mode}", 11, TEAL, True)
         if d.notice and not d.results:
             self.label(d.notice, 10, MUTED)
@@ -271,7 +273,19 @@ class StudyWindow(tk.Toplevel):
             tick()
             if not d.current:
                 return
-        if item.options:
+        if item.kind == "matching":
+            self.label("Use each option once.", 10, MUTED)
+            numbers = [str(i) for i in range(1, len(item.options) + 1)]
+            for number, option in zip(numbers, item.options):
+                self.label(f"{number}.  {option}")
+            selectors = []
+            for term in item.terms:
+                self.label(term, 11, INK, True)
+                selectors.append(self.field("Matching option", "", numbers))
+
+            def response():
+                return [item.options[int(s.get()) - 1] for s in selectors if s.get()]
+        elif item.options:
             multi = item.kind == "multiple"
             self.label("Choose two answers" if multi else "Choose one answer", 10, MUTED)
             choice = tk.StringVar(self, "")
@@ -306,7 +320,11 @@ class StudyWindow(tk.Toplevel):
             if len(values) != len(item.answers):
                 messagebox.showinfo("Answer required", "Complete the answer before continuing.", parent=self)
                 return
-            passed = d.submit(values)
+            try:
+                passed = d.submit(values)
+            except ValueError as exc:
+                messagebox.showinfo("Check your answer", str(exc), parent=self)
+                return
             self.db.save_study(d)
             if d.mode == "Practice":
                 self.page("Correct   +1 mark" if passed else "Incorrect   0 marks")
@@ -319,7 +337,13 @@ class StudyWindow(tk.Toplevel):
         self.actions(("Submit answer", submit))
 
     def evidence(self, item, response=None):
-        if item.kind == "choice" and response is not None:
+        if item.kind == "matching":
+            for i, (term, answer) in enumerate(zip(item.terms, item.answers)):
+                self.label(term, 11, INK, True)
+                if response and response[i] != answer:
+                    self.label(f"{response[i]}   [Your answer]", 11, "#AC2945")
+                self.label(f"{answer}   [Correct]", 11, TEAL)
+        elif item.kind in ("choice", "boolean") and response is not None:
             for i, option in enumerate(item.options):
                 correct = item.correct([option])
                 chosen = option in response
@@ -329,7 +353,9 @@ class StudyWindow(tk.Toplevel):
                 color = TEAL if correct else "#AC2945" if chosen else MUTED
                 self.label(f"{chr(65+i)}.  {option}{tag}", 11, color, correct or chosen)
         else:
-            self.label(" / ".join(item.answers), 14, TEAL, True)
+            if response and item.kind == "blank":
+                self.label(f"{response[0]}   [Your answer]", 11, TEAL if item.correct(response) else "#AC2945")
+            self.label(item.answer_text(), 14, TEAL, True)
         self.label(item.explanation)
         self.label(item.source, 10, MUTED, True)
         self.label(item.quote, 10, MUTED)
@@ -370,10 +396,9 @@ class StudyWindow(tk.Toplevel):
         items = []
         for idx in d.missed():
             item = d.items[idx].model_copy(deep=True)
-            if item.options:
-                item.question += "   (" + " / ".join(item.options) + ")"
-            item.kind, item.options = "card", []
-            item.answers = [" / ".join(item.answers)]
+            item.question = item.prompt_text()
+            item.answers = [item.answer_text()]
+            item.kind, item.options, item.terms = "card", [], []
             item.streak = item.attempts = item.hits = item.due = 0
             items.append(item)
         new = StudySet(notebook_id=self.nb, title="Review · " + d.title, kind="card",
@@ -395,14 +420,26 @@ class StudyWindow(tk.Toplevel):
             self.actions(("Retry missed", lambda: self.restart(d, d.missed())),
                          ("Make review cards", lambda: self.mistakes(d)))
         topics = defaultdict(list)
+        formats = defaultdict(list)
+        passages = {}
         for idx, ok in zip(d.order, d.results):
-            topics[d.items[idx].topic].append(ok)
+            item = d.items[idx]
+            topics[item.topic].append(ok)
+            formats[item.kind].append(ok)
+            if not ok:
+                passages.setdefault(item.topic, item.source)
+        if d.kind != "card":
+            for kind, scores in formats.items():
+                self.label(f"{QUIZ_TYPES.get(kind, kind.title())}   {sum(scores)}/{len(scores)}"
+                           f"   ({sum(scores)/len(scores):.0%})", 11, TEAL)
         for topic, scores in sorted(topics.items(), key=lambda pair: sum(pair[1])/len(pair[1])):
             rate = sum(scores) / len(scores)
             self.label(f"{topic}    ·    {rate:.0%}" + ("    ·    Needs review" if rate < .75 else ""), 11, MUTED)
+            if d.kind != "card" and topic in passages:
+                self.label(f"Revisit {passages[topic]} and retry the missed questions.", 11, INK, rate < .75)
         for idx, ok, answer in zip(d.order, d.results, d.responses):
             item = d.items[idx]
             self.label(("Correct   ·   " if ok else "Missed   ·   ") + item.question, 12, INK, True)
-            if item.kind != "choice" or not answer:
+            if item.kind not in QUIZ_TYPES or not answer:
                 self.label("Your response   " + (", ".join(answer) or "Timed out"), 10, MUTED)
             self.evidence(item, answer)

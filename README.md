@@ -151,12 +151,14 @@ for c in answer.citations:
 
 ## Study Studio in 0.3.1
 
-Open a local notebook with indexed sources. Select **Studio > Flashcards** or **Quiz**, then **Create new**. Pick the sources, topic, difficulty, count and local model. Auto prefers the configured Ollama chat model. Source only builds flashcards or four-option MCQs directly from the text, even without Ollama. No study request downloads a model. To work fully offline, index local files and install any desired model beforehand.
+Open a local notebook with indexed sources. Select **Studio > Flashcards** or **Quiz**, then **Create new**. Pick the sources, topic, difficulty, count and local model. Auto prefers the configured Ollama chat model. Source only builds exercises directly from the text without Ollama. No study request downloads a model.
+
+The quiz workflow adapts [OneWave AI’s Quiz Maker](https://github.com/OneWave-AI/claude-skills/tree/main/quiz-maker) for local study. Choose Multiple Choice (default), True / False, Fill in the Blank, Matching or Mixed Quiz. Mixed quizzes rotate through available formats. Source-only true/false checks exact wording and matching pairs sentences with missing terms.
 
 - Flip cards and choose Got it or Missed it. Review due includes new cards. Misses return after ten minutes. Consecutive successes schedule reviews after 1, 3, 7, 14 and 30 days.
-- Practice gives immediate feedback. Exam shows explanations at the end. A timer runs even when the window closes. Resume checks the deadline. New quizzes use four options and one correct answer. Each correct answer earns one mark. Incorrect and unanswered questions earn zero and are counted separately. Existing quizzes retain their original formats.
+- Practice gives immediate feedback. Exam shows explanations at the end. A timer runs even when the window closes. Resume checks the deadline. Each correct question earns one mark. Match every pair to earn the mark. Blank answers ignore case, extra spaces and trailing periods. Incorrect and unanswered questions earn zero and are counted separately. Results show accuracy by format and topic, with review suggestions for missed questions.
 - Retry missed items or turn them into flashcards. Adaptive difficulty uses previous accuracy for the selected material. Export a CSV or select TSV for two-field Anki text import.
-- Generated quotes must occur in the selected passage. Check the cited text because models can still misinterpret it. If generation fails or yields too few valid questions, the app labels source-only questions. Quiz answer keys must appear in their supporting excerpts. Study generation filters common page numbers, repeated running headers and footers, and Markdown headings. Unusual layouts can still leave stray text. Short sources may produce fewer items than requested.
+- Generated quotes must occur in the selected passage. Check the cited text because models can still misinterpret it. If generation fails or yields too few valid questions, the app labels source-only questions. Study generation filters common page numbers, repeated running headers and footers, and Markdown headings. Unusual layouts can still leave stray text. Short sources may produce fewer items than requested.
 - Study history is separate from answer ratings. Deleting a source removes complete study sets that cite it, including their progress. Export any sets you want to keep first.
 
 ## Learn from answer ratings
