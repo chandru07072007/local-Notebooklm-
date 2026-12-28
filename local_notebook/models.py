@@ -151,3 +151,28 @@ class StudioNote(BaseModel):
     title: str
     content_markdown: str
     created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class ResearchStep(BaseModel):
+    """Single investigative hop executed by the Deep Research Agent."""
+    index: int
+    sub_question: str
+    query_used: str
+    chunk_ids: List[str] = Field(default_factory=list)
+    findings: str = ""
+    gap_detected: str = ""
+
+
+class ResearchReport(BaseModel):
+    """Persistent multi-hop Deep Research dossier with verified citations and gap tracking."""
+    id: str = ""
+    notebook_id: str
+    topic: str
+    depth: Literal["quick", "standard", "deep"] = "standard"
+    executive_summary: str
+    report_markdown: str
+    steps: List[ResearchStep] = Field(default_factory=list)
+    citations: List[Citation] = Field(default_factory=list)
+    gaps: List[str] = Field(default_factory=list)
+    web_sources_added: int = 0
+    created_at: datetime = Field(default_factory=datetime.utcnow)

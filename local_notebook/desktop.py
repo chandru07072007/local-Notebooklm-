@@ -23,8 +23,12 @@ from local_notebook.learning_ui import FeedbackBar, LearningSettings
 from local_notebook.local.bootstrap import (
     SetupReport,
     ensure_docker_ollama_container,
+    format_recommended_model_label,
+    get_recommended_models,
     inspect_environment,
+    model_matches,
     recommended_local_model,
+    resolve_installed_model,
     run_auto_setup,
     start_docker_desktop_windows,
     start_ollama_server,
@@ -37,6 +41,7 @@ from local_notebook.models import (
     ChatTurn,
     Notebook,
     Podcast,
+    ResearchReport,
     SlideDeck,
     SlideDiagram,
     SlideItem,
@@ -245,19 +250,27 @@ class _SetupDialog(tk.Toplevel):
         self._running = False
         self._auto_start = auto_start
         self._details_visible = False
+        self._recommended_visible = False
         self._ready_to_finish = False
+        self._user_picked_model = False
+        self._detected_llms: List[str] = []
         self._model_display_to_id: Dict[str, str] = {}
+        self._download_vars: Dict[str, tk.BooleanVar] = {}
 
         saved = load_user_settings()
         rec_model, rec_reason = recommended_local_model()
-        initial_model = saved.get("llm_model") or (
-            initial_report.llm_model if initial_report else rec_model
-        )
-        if not saved.get("llm_model"):
-            if initial_report and initial_report.detected_llms and initial_report.reused_existing_llm:
-                initial_model = initial_report.llm_model
+        detected_init = list(initial_report.detected_llms) if initial_report else []
+        saved_llm = saved.get("llm_model")
+        if detected_init:
+            if saved_llm and model_matches(detected_init, str(saved_llm)):
+                initial_model = resolve_installed_model(detected_init, str(saved_llm)) or str(saved_llm)
             else:
-                initial_model = rec_model
+                initial_model = initial_report.llm_model
+            app_config.set_local_model(initial_model)
+        elif saved_llm:
+            initial_model = str(saved_llm)
+        else:
+            initial_model = rec_model
             app_config.set_local_model(initial_model)
 
         self.runtime_var = tk.StringVar(
@@ -268,7 +281,7 @@ class _SetupDialog(tk.Toplevel):
         self.model_display_var = tk.StringVar(master=self, value=initial_model)
 
         self.title("Local Notebook — Easy 4-Step Setup")
-        self.geometry("690x520")
+        self.geometry("720x560")
         self.resizable(False, False)
         self.configure(bg=colors["canvas"])
         self.transient(parent)
@@ -336,14 +349,15 @@ class _SetupDialog(tk.Toplevel):
         self.detected_banner.pack(fill="x", pady=(0, 8))
 
         model_row = tk.Frame(container, bg=colors["surface"])
-        model_row.pack(fill="x", pady=(0, 10))
-        tk.Label(
+        model_row.pack(fill="x", pady=(0, 6))
+        self.model_label = tk.Label(
             model_row,
             text="AI Brain Model:",
             bg=colors["surface"],
             fg=colors["text"],
             font=("Segoe UI", 9, "bold"),
-        ).pack(side="left", padx=(0, 8))
+        )
+        self.model_label.pack(side="left", padx=(0, 8))
         self.model_combo = ttk.Combobox(
             model_row,
             textvariable=self.model_display_var,
@@ -352,6 +366,52 @@ class _SetupDialog(tk.Toplevel):
         )
         self.model_combo.pack(side="left", fill="x", expand=True)
         self.model_combo.bind("<<ComboboxSelected>>", self._on_model_combo_selected)
+        self.more_models_btn = ttk.Button(
+            model_row,
+            text="Download Models",
+            style="Secondary.TButton",
+            command=self._toggle_recommended_panel,
+        )
+        self.more_models_btn.pack(side="right", padx=(6, 0))
+
+        self.recommended_frame = tk.Frame(
+            container,
+            bg="#FAF8FF",
+            highlightbackground=colors["border"],
+            highlightthickness=1,
+            padx=10,
+            pady=8,
+        )
+        tk.Label(
+            self.recommended_frame,
+            text="Recommended Starter Models (select 1 or more to auto-download):",
+            bg="#FAF8FF",
+            fg=colors["primary_dark"],
+            font=("Segoe UI", 8, "bold"),
+            anchor="w",
+        ).pack(fill="x", pady=(0, 4))
+        rec_grid = tk.Frame(self.recommended_frame, bg="#FAF8FF")
+        rec_grid.pack(fill="x")
+        rec_grid.columnconfigure((0, 1), weight=1, uniform="rec")
+        for idx, item in enumerate(get_recommended_models()):
+            checked = (not detected_init) and (item.ollama_tag == rec_model)
+            var = tk.BooleanVar(master=self, value=checked)
+            self._download_vars[item.ollama_tag] = var
+            cb = tk.Checkbutton(
+                rec_grid,
+                text=f"{item.name} ({item.size_label}, {item.speed_label})",
+                variable=var,
+                bg="#FAF8FF",
+                activebackground="#FAF8FF",
+                fg=colors["text"],
+                font=("Segoe UI", 8),
+                anchor="w",
+                command=lambda tag=item.ollama_tag: self._on_recommended_toggled(tag),
+            )
+            cb.grid(row=idx // 2, column=idx % 2, sticky="ew", padx=(0, 6), pady=1)
+
+        self.status_anchor = tk.Frame(container, bg=colors["surface"])
+        self.status_anchor.pack(fill="x")
         self._populate_model_choices(initial_report)
 
         self.rows: Dict[str, tk.Label] = {}
@@ -525,8 +585,44 @@ class _SetupDialog(tk.Toplevel):
             else:
                 badge.configure(text=titles[idx - 1], bg="#F3F4F6", fg=self.colors["muted"])
 
+    def _sync_dialog_geometry(self) -> None:
+        height = 560
+        if self._recommended_visible:
+            height += 110
+        if self._details_visible:
+            height += 180
+        width = 740 if self._details_visible else 720
+        self.geometry(f"{width}x{height}")
+
+    def _set_recommended_visible(self, visible: bool) -> None:
+        self._recommended_visible = visible
+        if visible:
+            self.recommended_frame.pack(fill="x", pady=(0, 8), before=self.status_anchor)
+            self.more_models_btn.configure(text="Hide Models")
+        else:
+            self.recommended_frame.pack_forget()
+            self.more_models_btn.configure(text="Download Models")
+        self._sync_dialog_geometry()
+
+    def _toggle_recommended_panel(self) -> None:
+        self._set_recommended_visible(not self._recommended_visible)
+
+    def _on_recommended_toggled(self, toggled_tag: str) -> None:
+        var = self._download_vars.get(toggled_tag)
+        if var is not None and var.get():
+            self._user_picked_model = True
+            self.model_var.set(toggled_tag)
+            matched_disp = next((d for d, m in self._model_display_to_id.items() if m.lower() == toggled_tag.lower()), None)
+            if matched_disp:
+                self.model_display_var.set(matched_disp)
+        else:
+            checked_tags = [tag for tag, v in self._download_vars.items() if v.get()]
+            if checked_tags and self.model_var.get().lower() == toggled_tag.lower():
+                self.model_var.set(checked_tags[0])
+
     def _populate_model_choices(self, report: Optional[SetupReport]) -> None:
         detected_llms = list(report.detected_llms) if report else []
+        self._detected_llms = detected_llms
         self._model_display_to_id.clear()
         options: List[str] = []
 
@@ -535,46 +631,86 @@ class _SetupDialog(tk.Toplevel):
             options.append(disp)
             self._model_display_to_id[disp] = model_name
 
-        starter_presets = [
-            (LIGHT_LOCAL_MODEL, f"{LIGHT_LOCAL_MODEL}  (Light & Fast, ~1.9 GB)"),
-            ("qwen2.5:7b", "qwen2.5:7b  (Standard Quality, ~4.7 GB)"),
-        ]
-        for mid, disp in starter_presets:
-            if mid not in detected_llms:
+        for item in get_recommended_models():
+            if not model_matches(detected_llms, item.ollama_tag):
+                disp = format_recommended_model_label(item)
                 options.append(disp)
-                self._model_display_to_id[disp] = mid
+                self._model_display_to_id[disp] = item.ollama_tag
+
+        cur_id = self.model_var.get()
+        if cur_id and not any(m.lower() == cur_id.lower() for m in self._model_display_to_id.values()):
+            disp = f"{cur_id}  (Selected)"
+            options.append(disp)
+            self._model_display_to_id[disp] = cur_id
 
         self.model_combo.configure(values=options)
-        cur_id = self.model_var.get()
-        matched_disp = next((d for d, m in self._model_display_to_id.items() if m == cur_id), None)
+        matched_disp = next(
+            (d for d, m in self._model_display_to_id.items() if m.lower() == cur_id.lower()),
+            None,
+        )
         if not matched_disp:
             matched_disp = options[0]
             self.model_var.set(self._model_display_to_id[matched_disp])
         self.model_display_var.set(matched_disp)
 
-        if detected_llms:
+        if len(detected_llms) >= 2:
+            self.model_label.configure(text="Active AI Model:")
             self.detected_banner.configure(
-                text=f"✓ Found {len(detected_llms)} AI model(s) already on your PC: {', '.join(detected_llms[:3])}{'...' if len(detected_llms) > 3 else ''} — reuse with 0 MB download!",
+                text=f"✓ Found {len(detected_llms)} AI models on your PC — active model selected below (0 MB download):",
                 bg="#DCFCE7",
                 fg=self.colors["success"],
             )
-        else:
+            if not self._user_picked_model:
+                for var in self._download_vars.values():
+                    var.set(False)
+                if hasattr(self, "recommended_frame"):
+                    self._set_recommended_visible(False)
+        elif detected_llms:
+            self.model_label.configure(text="AI Brain Model:")
             self.detected_banner.configure(
-                text="No existing Ollama chat model found yet — pick a starter size below for 1-click auto-install.",
+                text=f"✓ Found {len(detected_llms)} AI model(s) already on your PC: {detected_llms[0]} — reuse with 0 MB download!",
+                bg="#DCFCE7",
+                fg=self.colors["success"],
+            )
+            if not self._user_picked_model:
+                for var in self._download_vars.values():
+                    var.set(False)
+                if hasattr(self, "recommended_frame"):
+                    self._set_recommended_visible(False)
+        else:
+            self.model_label.configure(text="AI Brain Model:")
+            self.detected_banner.configure(
+                text="No existing Ollama chat model found — pick from the 6 recommended models below to auto-download:",
                 bg="#FAF8FF",
                 fg=self.colors["primary_dark"],
             )
+            if not self._user_picked_model and not any(v.get() for v in self._download_vars.values()):
+                rec_tag, _ = recommended_local_model()
+                if rec_tag in self._download_vars:
+                    self._download_vars[rec_tag].set(True)
+            if hasattr(self, "recommended_frame"):
+                self._set_recommended_visible(True)
 
     def _on_model_combo_selected(self, _event: object = None) -> None:
         disp = self.model_display_var.get()
         chosen_id = self._model_display_to_id.get(disp, disp.split("  ")[0].strip())
+        self._user_picked_model = True
         self.model_var.set(chosen_id)
+        if chosen_id in self._download_vars:
+            self._download_vars[chosen_id].set(True)
         self._on_model_toggled()
 
     def _on_primary_clicked(self) -> None:
-        if self._ready_to_finish:
+        selected = self.model_var.get()
+        selected_is_installed = model_matches(self._detected_llms, selected)
+        has_extra_downloads = any(
+            var.get() and not model_matches(self._detected_llms, tag)
+            for tag, var in self._download_vars.items()
+        )
+        if self._ready_to_finish and selected_is_installed and not has_extra_downloads:
+            app_config.set_local_model(selected)
             save_user_settings({
-                "llm_model": self.model_var.get(),
+                "llm_model": selected,
                 "embed_model": app_config.get_embedding_model(),
                 "runtime_mode": self.runtime_var.get(),
                 "offline_lite": False,
@@ -588,13 +724,12 @@ class _SetupDialog(tk.Toplevel):
     def _toggle_details(self) -> None:
         self._details_visible = not self._details_visible
         if self._details_visible:
-            self.geometry("710x700")
             self.details_frame.pack(fill="both", expand=True, pady=(6, 0))
             self.details_btn.configure(text="Hide Details")
         else:
             self.details_frame.pack_forget()
-            self.geometry("690x520")
             self.details_btn.configure(text="Show Details")
+        self._sync_dialog_geometry()
 
     def _use_offline_lite(self) -> None:
         save_user_settings({"offline_lite": True})
@@ -665,17 +800,30 @@ class _SetupDialog(tk.Toplevel):
             return
         self.status_label.configure(text="Checking your system...")
         mode = self.runtime_var.get()
-        model = self.model_var.get()
+        user_picked = self._user_picked_model
+        model = self.model_var.get() if user_picked else None
 
         def worker() -> None:
-            report = inspect_environment(
-                db_path=self.db_path,
-                runtime_mode=mode,
-                llm_model=model,
-                adopt_existing_models=False,
-            )
+            try:
+                report = inspect_environment(
+                    db_path=self.db_path,
+                    runtime_mode=mode,
+                    llm_model=model,
+                    adopt_existing_models=not user_picked,
+                )
+            except Exception as exc:
+                err_msg = str(exc)
+                _safe_after(
+                    self,
+                    lambda msg=err_msg: self.status_label.configure(
+                        text=f"System check error: {msg}", fg=self.colors["danger"]
+                    ),
+                )
+                return
 
             def _ui() -> None:
+                if not self._user_picked_model and report.llm_model:
+                    self.model_var.set(report.llm_model)
                 self._apply_report(report)
                 self._log_report_summary(report)
                 if self._auto_start and not report.all_ready:
@@ -693,26 +841,58 @@ class _SetupDialog(tk.Toplevel):
         self._ready_to_finish = False
         self._auto_start = False
         self._set_wizard_step(3)
-        save_user_settings({"llm_model": self.model_var.get(), "runtime_mode": self.runtime_var.get(), "offline_lite": False})
+        mode = self.runtime_var.get()
+        selected_model = self.model_var.get()
+        extra_llms = [
+            tag
+            for tag, var in self._download_vars.items()
+            if var.get() and not model_matches(self._detected_llms, tag)
+        ]
+        if self._user_picked_model:
+            primary_llm: Optional[str] = selected_model
+            preferred_after: Optional[str] = selected_model
+        elif self._detected_llms and not extra_llms:
+            primary_llm = None
+            preferred_after = None
+        elif extra_llms:
+            primary_llm = extra_llms[0]
+            preferred_after = extra_llms[0]
+        else:
+            primary_llm = selected_model
+            preferred_after = selected_model
+
+        if primary_llm:
+            save_user_settings({"llm_model": primary_llm, "runtime_mode": mode, "offline_lite": False})
+        else:
+            save_user_settings({"runtime_mode": mode, "offline_lite": False})
+
         self.install_btn.state(["disabled"])
         self.recheck_btn.state(["disabled"])
         self.progress.configure(mode="indeterminate", value=0)
         self.progress.start(12)
-        mode = self.runtime_var.get()
-        model = self.model_var.get()
-        self._log_terminal(f"$ local-notebook setup --runtime {mode} --model {model}", "cmd")
+        self._log_terminal(f"$ local-notebook setup --runtime {mode} --model {primary_llm or 'auto'}", "cmd")
 
         def on_progress(event: Dict[str, Any]) -> None:
             _safe_after(self, lambda e=event: self._on_progress(e))
 
         def worker() -> None:
-            report = run_auto_setup(
-                db_path=self.db_path,
-                runtime_mode=mode,
-                llm_model=model,
-                adopt_existing_models=True,
-                on_progress=on_progress,
-            )
+            try:
+                report = run_auto_setup(
+                    db_path=self.db_path,
+                    runtime_mode=mode,
+                    llm_model=primary_llm,
+                    extra_llm_models=extra_llms,
+                    selected_llm_model=preferred_after,
+                    adopt_existing_models=not self._user_picked_model,
+                    on_progress=on_progress,
+                )
+            except Exception as exc:
+                report = SetupReport(
+                    runtime_mode=mode,
+                    db_path=str(self.db_path),
+                    llm_model=selected_model,
+                    errors=[str(exc)],
+                )
             _safe_after(self, lambda r=report: self._finish_install(r))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -734,6 +914,13 @@ class _SetupDialog(tk.Toplevel):
         self.progress.stop()
         self.install_btn.state(["!disabled"])
         self.recheck_btn.state(["!disabled"])
+        if report.llm_model:
+            self._user_picked_model = False
+            self.model_var.set(report.llm_model)
+            app_config.set_local_model(report.llm_model)
+            for tag, var in self._download_vars.items():
+                if model_matches(report.detected_llms, tag):
+                    var.set(False)
         self._apply_report(report)
         self.on_complete()
         if report.errors:
@@ -805,8 +992,15 @@ class _SetupDialog(tk.Toplevel):
         if report.all_ready:
             self._ready_to_finish = True
             self._set_wizard_step(5)
+            if report.has_multiple_llms:
+                ready_msg = (
+                    f"Ready! {len(report.detected_llms)} models installed — "
+                    f"active: {report.llm_model} (switch anytime above)."
+                )
+            else:
+                ready_msg = "All 4 steps complete! Your AI models are ready — click below to start."
             self.status_label.configure(
-                text="All 4 steps complete! Your AI models are ready — click below to start.",
+                text=ready_msg,
                 fg=self.colors["success"],
             )
             self.progress.configure(mode="determinate", maximum=100, value=100)
@@ -2028,6 +2222,92 @@ class _SlideDeckViewerDialog(tk.Toplevel):
             return None
 
 
+class _DeepResearchDialog(tk.Toplevel):
+    """Configures topic, depth, and optional web discovery for AI Deep Research."""
+
+    def __init__(self, parent: tk.Tk, colors: Dict[str, str], default_topic: str = "") -> None:
+        super().__init__(parent)
+        self.result: Optional[Dict[str, Any]] = None
+        self.title("AI Deep Research Agent")
+        self.geometry("500x360")
+        self.resizable(False, False)
+        self.configure(bg=colors["canvas"])
+        self.transient(parent)
+        self.grab_set()
+        _apply_window_icon(self)
+
+        card = tk.Frame(
+            self,
+            bg=colors["surface"],
+            highlightbackground=colors["border"],
+            highlightthickness=1,
+            padx=20,
+            pady=16,
+        )
+        card.pack(fill="both", expand=True, padx=16, pady=16)
+
+        tk.Label(
+            card,
+            text="AI Deep Research Agent",
+            bg=colors["surface"],
+            fg=colors["text"],
+            font=("Segoe UI", 13, "bold"),
+            anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            card,
+            text="Plans sub-questions, runs multi-hop hybrid search, reflects on gaps, and synthesizes a cited dossier.",
+            bg=colors["surface"],
+            fg=colors["muted"],
+            font=("Segoe UI", 9),
+            wraplength=430,
+            justify="left",
+            anchor="w",
+        ).pack(fill="x", pady=(3, 12))
+
+        tk.Label(card, text="Research Topic / Objective", bg=colors["surface"], fg=colors["text"], font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x")
+        self.topic_var = tk.StringVar(value=default_topic)
+        self.topic_entry = ttk.Entry(card, textvariable=self.topic_var)
+        self.topic_entry.pack(fill="x", pady=(4, 10))
+        self.topic_entry.focus_set()
+
+        row = tk.Frame(card, bg=colors["surface"])
+        row.pack(fill="x", pady=(0, 10))
+        tk.Label(row, text="Research Depth", bg=colors["surface"], fg=colors["text"], font=("Segoe UI", 9, "bold")).pack(side="left")
+        self.depth_var = tk.StringVar(value="standard")
+        ttk.Combobox(row, textvariable=self.depth_var, values=("quick", "standard", "deep"), state="readonly", width=12).pack(side="right")
+
+        self.web_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            card,
+            text="Include optional Web Discovery (auto-ingest top external URLs)",
+            variable=self.web_var,
+        ).pack(anchor="w", pady=(0, 8))
+
+        tk.Label(card, text="Optional Seed URLs (comma-separated)", bg=colors["surface"], fg=colors["muted"], font=("Segoe UI", 8), anchor="w").pack(fill="x")
+        self.urls_var = tk.StringVar(value="")
+        ttk.Entry(card, textvariable=self.urls_var).pack(fill="x", pady=(3, 14))
+
+        btns = tk.Frame(card, bg=colors["surface"])
+        btns.pack(fill="x")
+        ttk.Button(btns, text="Cancel", style="Secondary.TButton", command=self.destroy).pack(side="left")
+        ttk.Button(btns, text="Start Deep Research", style="App.TButton", command=self._submit).pack(side="right")
+
+    def _submit(self) -> None:
+        topic = self.topic_var.get().strip()
+        if not topic:
+            messagebox.showinfo("Topic required", "Enter a research question or objective.", parent=self)
+            return
+        seed_urls = [u.strip() for u in self.urls_var.get().split(",") if u.strip()]
+        self.result = {
+            "topic": topic,
+            "depth": self.depth_var.get(),
+            "allow_web": bool(self.web_var.get()),
+            "seed_urls": seed_urls,
+        }
+        self.destroy()
+
+
 class _StudioNoteDialog(tk.Toplevel):
     """Renders a generated Study Guide / Executive Briefing / FAQ in Markdown with PDF download."""
 
@@ -2451,6 +2731,14 @@ class LocalNotebookDesktop(tk.Tk):
                                     pady=5, cursor="hand2")
         self.ollama_pill.pack(side="right", padx=4)
         self.ollama_pill.bind("<Button-1>", lambda _e: self._open_setup_dialog())
+        self.active_model_var = tk.StringVar(master=self, value=app_config.get_local_model())
+        self.active_model_combo = ttk.Combobox(
+            header,
+            textvariable=self.active_model_var,
+            state="readonly",
+            width=26,
+        )
+        self.active_model_combo.bind("<<ComboboxSelected>>", self._on_header_model_selected)
         self.backend_label = tk.Label(header, text="LOCAL", bg=c["canvas"], fg=c["muted"],
                                       font=("Segoe UI", 8, "bold"), padx=10)
         self.backend_label.pack(side="right")
@@ -2694,13 +2982,32 @@ class LocalNotebookDesktop(tk.Tk):
         self.question_entry.bind("<Return>", self._on_composer_enter)
         self.question_entry.bind("<Shift-Return>", lambda _e: None)
 
+        self.deep_research_var = tk.BooleanVar(value=False)
+        self.deep_research_toggle = tk.Checkbutton(
+            composer_outer,
+            text="Deep Research",
+            variable=self.deep_research_var,
+            indicatoron=False,
+            bg="#F5F3FF",
+            fg=self.COLORS["primary_dark"],
+            selectcolor="#7C3AED",
+            activebackground="#EDE9FE",
+            relief="flat",
+            bd=0,
+            padx=10,
+            pady=4,
+            font=("Segoe UI", 8, "bold"),
+            cursor="hand2",
+            command=self._sync_deep_research_toggle_style,
+        )
         self.ask_button = ttk.Button(
             composer_outer,
             text="Ask  ↑",
             style="App.TButton",
             command=self._ask_question,
         )
-        self.ask_button.pack(side="right", anchor="s", padx=(8, 0))
+        self.ask_button.pack(side="right", anchor="s", padx=(6, 0))
+        self.deep_research_toggle.pack(side="right", anchor="s", padx=(6, 0))
         self._set_placeholder()
         self._build_studio_panel()
         self._compact = False
@@ -2787,6 +3094,7 @@ class LocalNotebookDesktop(tk.Tk):
             ("Flashcards", "#E0F3FA", "#135776", lambda: self._study(True)),
             ("Quiz", "#FCE3EF", "#883859", lambda: self._study(False)),
             ("Briefing", "#FFEBCF", "#90430F", lambda: self._start_studio_note_flow("briefing")),
+            ("Deep Research", "#EDE9FE", "#4C1D95", self._start_deep_research_flow),
         ]
         for index, (label, bg, fg, command) in enumerate(tiles):
             self._studio_tile(actions, index, label, bg, fg, command)
@@ -3111,8 +3419,28 @@ class LocalNotebookDesktop(tk.Tk):
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _on_header_model_selected(self, _event: object = None) -> None:
+        chosen = self.active_model_var.get().strip()
+        if not chosen:
+            return
+        app_config.set_local_model(chosen)
+        save_user_settings({"llm_model": chosen, "offline_lite": False})
+        self._refresh_status_async()
+
     def _apply_status(self, status: Dict[str, Any]) -> None:
         prefix = "Docker Ollama" if status.get("runtime_mode") == "docker" else "Ollama"
+        detected_llms = list(status.get("detected_llms") or [])
+        active_llm = str(status.get("llm_model") or app_config.get_local_model())
+        if len(detected_llms) >= 2:
+            self.active_model_combo.configure(values=detected_llms)
+            self.active_model_var.set(
+                resolve_installed_model(detected_llms, active_llm) or active_llm
+            )
+            if not self.active_model_combo.winfo_ismapped():
+                self.active_model_combo.pack(side="right", padx=(0, 6), before=self.ollama_pill)
+        elif self.active_model_combo.winfo_ismapped():
+            self.active_model_combo.pack_forget()
+
         if status.get("llm_ready") and status.get("embed_ready"):
             self.ollama_pill.configure(
                 text=f"● {prefix} ready",
@@ -3651,6 +3979,14 @@ class LocalNotebookDesktop(tk.Tk):
             self.index_stage_label.configure(fg=self.COLORS["primary_dark"])
             self.index_banner.pack_forget()
 
+    def _sync_deep_research_toggle_style(self) -> None:
+        if getattr(self, "deep_research_var", None) and self.deep_research_var.get():
+            self.deep_research_toggle.configure(bg="#7C3AED", fg="#FFFFFF")
+            self.ask_button.configure(text="Research  ↑")
+        else:
+            self.deep_research_toggle.configure(bg="#F5F3FF", fg=self.COLORS["primary_dark"])
+            self.ask_button.configure(text="Ask  ↑")
+
     def _ask_question(self) -> None:
         if not self.selected_notebook:
             messagebox.showinfo("Select a notebook", "Choose a notebook before asking a question.", parent=self)
@@ -3662,6 +3998,7 @@ class LocalNotebookDesktop(tk.Tk):
         self._clear_composer()
         notebook_id = self.selected_notebook.id
         history_snapshot = list(self.chat_history)
+        use_deep = bool(getattr(self, "deep_research_var", None) and self.deep_research_var.get())
 
         self._busy_query = True
         self.ask_button.state(["disabled"])
@@ -3670,21 +4007,36 @@ class LocalNotebookDesktop(tk.Tk):
         self._ensure_animation_loop()
 
         def on_event(event: Dict[str, Any]) -> None:
-            self.after(0, lambda e=event: self._handle_research_event(e))
+            _safe_after(self, lambda e=event: self._handle_research_event(e))
 
         def worker() -> None:
             try:
-                answer = self.client.query(
-                    notebook_id,
-                    question,
-                    history=history_snapshot,
-                    on_event=on_event,
-                )
+                if use_deep:
+                    report = self.client.run_deep_research(
+                        notebook_id=notebook_id,
+                        topic=question,
+                        depth="standard",
+                        on_event=on_event,
+                    )
+                    answer = Answer(
+                        content=report.report_markdown,
+                        citations=report.citations,
+                        backend="local",
+                        notebook_id=notebook_id,
+                    )
+                    _safe_after(self, self._refresh_studio_outputs)
+                else:
+                    answer = self.client.query(
+                        notebook_id,
+                        question,
+                        history=history_snapshot,
+                        on_event=on_event,
+                    )
             except Exception as exc:
                 err_msg = str(exc)
-                self.after(0, lambda m=err_msg: self._finish_chat_error(m))
+                _safe_after(self, lambda m=err_msg: self._finish_chat_error(m))
             else:
-                self.after(0, lambda q=question, a=answer: self._finish_chat_turn(q, a))
+                _safe_after(self, lambda q=question, a=answer: self._finish_chat_turn(q, a))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -3865,11 +4217,12 @@ class LocalNotebookDesktop(tk.Tk):
         try:
             decks = self.client.list_slide_decks(nb_id)
             notes = self.client.list_studio_notes(nb_id)
+            reports = self.client.list_research_reports(nb_id)
             podcasts = self.client.list_podcasts(nb_id)
         except Exception:
-            decks, notes, podcasts = [], [], []
+            decks, notes, reports, podcasts = [], [], [], []
 
-        total = len(decks) + len(notes) + len(podcasts)
+        total = len(decks) + len(notes) + len(reports) + len(podcasts)
         self.studio_outputs_title.configure(text=f"SAVED OUTPUTS ({total})")
 
         if total == 0:
@@ -3885,6 +4238,18 @@ class LocalNotebookDesktop(tk.Tk):
                 pady=18,
             ).pack(fill="x")
             return
+
+        for report in reports:
+            self._render_studio_item(
+                icon="🔎",
+                badge=f"RESEARCH • {report.depth.upper()}",
+                badge_bg="#EDE9FE",
+                badge_fg="#4C1D95",
+                title=report.topic,
+                subtitle=f"{len(report.steps)} steps • {len(report.citations)} cites",
+                on_open=lambda r=report: self._open_research_report(r),
+                on_delete=lambda rid=report.id: self._delete_research_report(rid),
+            )
 
         for deck in decks:
             self._render_studio_item(
@@ -4177,6 +4542,66 @@ class LocalNotebookDesktop(tk.Tk):
     def _delete_podcast(self, podcast_id: str) -> None:
         if messagebox.askyesno("Delete audio overview", "Remove this saved Audio Overview?", parent=self):
             self.client.delete_podcast(podcast_id)
+            self._refresh_studio_outputs()
+
+    def _start_deep_research_flow(self) -> None:
+        nb = self._require_studio_ready()
+        if not nb:
+            return
+        dlg = _DeepResearchDialog(self, self.COLORS, default_topic=nb.title)
+        self.wait_window(dlg)
+        opts = dlg.result
+        if not opts:
+            return
+
+        self._begin_studio_job(f"Deep Research ({opts['depth']})...")
+
+        def on_event(event: Dict[str, Any]) -> None:
+            detail = event.get("detail")
+            if detail:
+                _safe_after(self, lambda d=detail: setattr(self, "_studio_status_text", d))
+
+        def worker() -> None:
+            try:
+                report = self.client.run_deep_research(
+                    notebook_id=nb.id,
+                    topic=opts["topic"],
+                    depth=opts["depth"],
+                    allow_web=opts["allow_web"],
+                    seed_urls=opts["seed_urls"],
+                    on_event=on_event,
+                )
+            except Exception as exc:
+                _safe_after(self, lambda m=str(exc): self._on_studio_error(m))
+            else:
+                _safe_after(self, lambda r=report: self._on_deep_research_ready(r))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_deep_research_ready(self, report: ResearchReport) -> None:
+        self._end_studio_job()
+        self._refresh_studio_outputs()
+        self._open_research_report(report)
+
+    def _open_research_report(self, report: ResearchReport) -> None:
+        full_md = self.client.local.deep_research_agent.format_full_markdown(report)
+        adapter = StudioNote(
+            id=report.id,
+            notebook_id=report.notebook_id,
+            kind="briefing",
+            title=f"Deep Research: {report.topic}",
+            content_markdown=full_md,
+        )
+        _StudioNoteDialog(
+            self,
+            self.COLORS,
+            adapter,
+            on_export_pdf=lambda _n, p=None, r=report: self.client.export_research_report_pdf(r, output_path=p),
+        )
+
+    def _delete_research_report(self, report_id: str) -> None:
+        if messagebox.askyesno("Delete research report", "Remove this saved Deep Research dossier?", parent=self):
+            self.client.delete_research_report(report_id)
             self._refresh_studio_outputs()
 
 

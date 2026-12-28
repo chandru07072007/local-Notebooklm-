@@ -51,6 +51,77 @@ _WINDOWS_DOCKER_DESKTOP_CANDIDATES = (
 )
 
 
+@dataclass(frozen=True)
+class RecommendedModel:
+    """Curated starter chat model metadata shown when no local model is installed."""
+
+    name: str
+    provider: str
+    context_window: str
+    size_label: str
+    speed_label: str
+    license_name: str
+    ollama_tag: str
+
+
+RECOMMENDED_MODELS: Tuple[RecommendedModel, ...] = (
+    RecommendedModel(
+        name="Qwen3.5 4B Vision",
+        provider="Alibaba",
+        context_window="262K (1M)",
+        size_label="4.3 GB",
+        speed_label="~63 (Q4)",
+        license_name="Apache 2.0",
+        ollama_tag="qwen3.5:4b",
+    ),
+    RecommendedModel(
+        name="Bonsai 2 2B 1.58-bit",
+        provider="Prism ML",
+        context_window="262K",
+        size_label="1.3 GB",
+        speed_label="~200+ (Ternary)",
+        license_name="Apache 2.0",
+        ollama_tag="hf.co/prism-ml/Ternary-Bonsai-2-2B-gguf",
+    ),
+    RecommendedModel(
+        name="Bonsai 2 4B 1.58-bit",
+        provider="Prism ML",
+        context_window="262K",
+        size_label="2.5 GB",
+        speed_label="~155 (Ternary)",
+        license_name="Apache 2.0",
+        ollama_tag="hf.co/prism-ml/Ternary-Bonsai-2-4B-gguf",
+    ),
+    RecommendedModel(
+        name="Bonsai 2 9B 1.58-bit",
+        provider="Prism ML",
+        context_window="262K",
+        size_label="3.5 GB",
+        speed_label="~87 (Ternary)",
+        license_name="Apache 2.0",
+        ollama_tag="hf.co/prism-ml/Ternary-Bonsai-2-9B-gguf",
+    ),
+    RecommendedModel(
+        name="Ministral 3 3B Vision",
+        provider="Mistral AI",
+        context_window="256K",
+        size_label="6.4 GB",
+        speed_label="~65 (Q4)",
+        license_name="Apache 2.0",
+        ollama_tag="ministral-3:3b",
+    ),
+    RecommendedModel(
+        name="Gemma 3 4B Vision",
+        provider="Google",
+        context_window="128K",
+        size_label="5.2 GB",
+        speed_label="~53 (QAT)",
+        license_name="Gemma Terms",
+        ollama_tag="gemma3:4b-it-qat",
+    ),
+)
+
+
 @dataclass
 class SetupReport:
     """Snapshot of all local runtime prerequisites (DB, Docker/Ollama, models)."""
@@ -81,6 +152,10 @@ class SetupReport:
     reused_existing_llm: bool = False
     reused_existing_embed: bool = False
     errors: List[str] = field(default_factory=list)
+
+    @property
+    def has_multiple_llms(self) -> bool:
+        return len(self.detected_llms) >= 2
 
     @property
     def all_ready(self) -> bool:
@@ -224,6 +299,12 @@ _EMBEDDING_MODEL_HINTS = (
 )
 
 _LLM_PRIORITY = (
+    "qwen3.5:4b",
+    "hf.co/prism-ml/Ternary-Bonsai-2-9B-gguf",
+    "hf.co/prism-ml/Ternary-Bonsai-2-4B-gguf",
+    "hf.co/prism-ml/Ternary-Bonsai-2-2B-gguf",
+    "ministral-3:3b",
+    "gemma3:4b-it-qat",
     "qwen2.5:7b",
     "qwen2.5:3b",
     "qwen2.5",
@@ -248,6 +329,30 @@ _EMBED_PRIORITY = (
 )
 
 
+def get_recommended_models() -> Tuple[RecommendedModel, ...]:
+    """Returns the curated starter chat models recommended when none are installed."""
+    return RECOMMENDED_MODELS
+
+
+def find_recommended_model(tag: str) -> Optional[RecommendedModel]:
+    """Finds metadata for a recommended model tag (case-insensitive)."""
+    lowered = tag.strip().lower()
+    lowered_base = lowered.split(":")[0]
+    for item in RECOMMENDED_MODELS:
+        item_lower = item.ollama_tag.lower()
+        if item_lower == lowered or (":" not in item_lower and item_lower == lowered_base):
+            return item
+    return None
+
+
+def format_recommended_model_label(item: RecommendedModel) -> str:
+    """Formats a human-readable display string for a recommended starter model."""
+    return (
+        f"{item.name}  ({item.provider}, {item.size_label}, "
+        f"{item.context_window} ctx, {item.speed_label}, {item.license_name})"
+    )
+
+
 def is_embedding_model_name(name: str) -> bool:
     """Returns True when an Ollama model name belongs to an embedding model family."""
     lowered = name.lower()
@@ -268,17 +373,38 @@ def classify_ollama_models(available_models: List[str]) -> Tuple[List[str], List
     return llms, embeds
 
 
+def resolve_installed_model(available_models: List[str], target: str) -> Optional[str]:
+    """Returns the canonical installed tag matching `target` (case-insensitive)."""
+    target_clean = target.strip().lower()
+    if not target_clean:
+        return None
+    target_base = target_clean.split(":")[0]
+    for name in available_models:
+        if name.lower() == target_clean:
+            return name
+    if ":" not in target_clean:
+        for name in available_models:
+            if name.lower().split(":")[0] == target_base:
+                return name
+    return None
+
+
 def _pick_by_priority(candidates: List[str], preferred: Optional[str], priorities: Tuple[str, ...]) -> Optional[str]:
     if not candidates:
         return None
-    if preferred and model_matches(candidates, preferred):
-        for name in candidates:
-            if name == preferred or (":" not in preferred and name.split(":")[0] == preferred.split(":")[0]):
-                return name
-        return preferred
+    if preferred:
+        resolved = resolve_installed_model(candidates, preferred)
+        if resolved:
+            return resolved
     for prefix in priorities:
+        prefix_lower = prefix.lower()
         for name in candidates:
-            if name == prefix or name.startswith(f"{prefix}:") or name.split(":")[0] == prefix:
+            name_lower = name.lower()
+            if (
+                name_lower == prefix_lower
+                or name_lower.startswith(f"{prefix_lower}:")
+                or name_lower.split(":")[0] == prefix_lower
+            ):
                 return name
     return candidates[0]
 
@@ -297,13 +423,7 @@ def pick_best_system_models(
 
 def model_matches(available_models: List[str], target: str) -> bool:
     """Checks whether `target` (or its default `:latest` tag) is pulled in Ollama."""
-    target_base = target.split(":")[0]
-    for name in available_models:
-        if name == target:
-            return True
-        if ":" not in target and name.split(":")[0] == target_base:
-            return True
-    return False
+    return resolve_installed_model(available_models, target) is not None
 
 
 def check_database(db_path: Path = DB_PATH) -> Dict[str, Any]:
@@ -372,16 +492,30 @@ def detect_gpu_vram_gb() -> Optional[float]:
 
 
 def recommended_local_model() -> Tuple[str, str]:
-    """Recommends qwen2.5:7b on 6+ GB GPUs, or lighter qwen2.5:3b on laptops/CPU."""
+    """Recommends a starter model from the curated catalog based on GPU VRAM."""
     vram_gb = detect_gpu_vram_gb()
     if vram_gb is not None and vram_gb >= 5.5:
+        model_id = app_config.get_local_model() if os.getenv("LOCAL_NOTEBOOK_MODEL") else DEFAULT_LOCAL_MODEL
+        meta = find_recommended_model(model_id)
+        if meta is not None:
+            return (
+                model_id,
+                f"Standard ({meta.name}, {meta.size_label}, {meta.context_window} ctx) — {vram_gb:.1f} GB GPU detected",
+            )
         return (
-            DEFAULT_LOCAL_MODEL,
-            f"Standard ({DEFAULT_LOCAL_MODEL}, ~4.7 GB) — {vram_gb:.1f} GB GPU detected",
+            model_id,
+            f"Standard ({model_id}) — {vram_gb:.1f} GB GPU detected",
+        )
+    light_id = LIGHT_LOCAL_MODEL
+    meta = find_recommended_model(light_id)
+    if meta is not None:
+        return (
+            light_id,
+            f"Light & Fast ({meta.name}, {meta.size_label}, {meta.speed_label}) — recommended for laptop / CPU",
         )
     return (
-        LIGHT_LOCAL_MODEL,
-        f"Light & Fast ({LIGHT_LOCAL_MODEL}, ~1.9 GB) — recommended for laptop / CPU",
+        light_id,
+        f"Light & Fast ({light_id}) — recommended for laptop / CPU",
     )
 
 
@@ -1184,6 +1318,8 @@ def run_auto_setup(
     runtime_mode: str = RUNTIME_MODE,
     llm_model: Optional[str] = None,
     embed_model: Optional[str] = None,
+    extra_llm_models: Optional[List[str]] = None,
+    selected_llm_model: Optional[str] = None,
     adopt_existing_models: bool = True,
     auto_install_docker: bool = True,
     auto_install_ollama: bool = True,
@@ -1319,6 +1455,7 @@ def run_auto_setup(
                 "percent": 95.0,
             })
 
+    downloaded_llms: List[str] = []
     if report.ollama_running and auto_pull_models:
         models = query_ollama_models(base_url=active_url) or []
         if model_matches(models, report.embed_model):
@@ -1338,32 +1475,64 @@ def run_auto_setup(
         ):
             report.errors.append(f"Failed to pull embedding model '{report.embed_model}'.")
 
-        if model_matches(models, report.llm_model):
+        requested_llms: List[str] = []
+        for candidate in [report.llm_model, *(extra_llm_models or [])]:
+            if candidate and not any(
+                existing.lower() == candidate.lower() for existing in requested_llms
+            ):
+                requested_llms.append(candidate)
+
+        missing_llms = [m for m in requested_llms if not model_matches(models, m)]
+        present_llms = [m for m in requested_llms if model_matches(models, m)]
+        for present_model in present_llms:
             _emit(on_progress, {
                 "stage": "pull_model",
-                "model": report.llm_model,
-                "detail": f"LLM model ready: {report.llm_model}",
-                "log": f"[OK] Model present in Docker: {report.llm_model}" if runtime_mode == "docker" else f"[OK] Model present: {report.llm_model}",
+                "model": present_model,
+                "detail": f"LLM model ready: {present_model}",
+                "log": f"[OK] Model present in Docker: {present_model}" if runtime_mode == "docker" else f"[OK] Model present: {present_model}",
                 "level": "ok",
-                "percent": 95.0,
+                "percent": 95.0 if not missing_llms else 60.0,
             })
-        elif not pull_ollama_model(
-            report.llm_model,
-            base_url=active_url,
-            on_progress=on_progress,
-            progress_range=(55.0, 98.0),
-        ):
-            report.errors.append(f"Failed to pull LLM model '{report.llm_model}'.")
+
+        total_missing = len(missing_llms)
+        for idx, target_model in enumerate(missing_llms):
+            span = (98.0 - 55.0) / total_missing
+            p_start = 55.0 + idx * span
+            p_end = 55.0 + (idx + 1) * span
+            if pull_ollama_model(
+                target_model,
+                base_url=active_url,
+                on_progress=on_progress,
+                progress_range=(p_start, p_end),
+            ):
+                downloaded_llms.append(target_model)
+            else:
+                report.errors.append(f"Failed to pull LLM model '{target_model}'.")
+
+        if downloaded_llms:
+            models = query_ollama_models(base_url=active_url) or models
+
+    post_models = query_ollama_models(base_url=active_url) or report.available_models
+    preferred_final_llm = selected_llm_model or (downloaded_llms[0] if downloaded_llms else report.llm_model)
+    resolved_final_llm = resolve_installed_model(post_models, preferred_final_llm) or preferred_final_llm
+    if resolved_final_llm:
+        app_config.set_local_model(resolved_final_llm)
+
+    resolved_final_embed = resolve_installed_model(post_models, report.embed_model) or report.embed_model
+    if resolved_final_embed:
+        app_config.set_embedding_model(resolved_final_embed)
 
     final_report = inspect_environment(
         db_path=db_path,
         base_url=active_url,
         runtime_mode=runtime_mode,
-        llm_model=report.llm_model,
-        embed_model=report.embed_model,
-        adopt_existing_models=adopt_existing_models,
+        llm_model=resolved_final_llm,
+        embed_model=resolved_final_embed,
+        adopt_existing_models=False,
     )
-    final_report.reused_existing_llm = final_report.reused_existing_llm or report.reused_existing_llm
+    final_report.reused_existing_llm = (
+        not downloaded_llms and (final_report.reused_existing_llm or report.reused_existing_llm)
+    )
     final_report.reused_existing_embed = final_report.reused_existing_embed or report.reused_existing_embed
     final_report.errors.extend(report.errors)
     if final_report.all_ready:

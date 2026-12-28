@@ -9,7 +9,8 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 from local_notebook.config import DB_PATH
 from local_notebook.models import (
-    Notebook, Source, Chunk, Podcast, PodcastTurn, SlideDeck, SlideItem, StudioNote, RetrievalDecision,
+    Notebook, Source, Chunk, Citation, Podcast, PodcastTurn, SlideDeck, SlideItem,
+    StudioNote, RetrievalDecision, ResearchStep, ResearchReport,
 )
 
 
@@ -163,6 +164,20 @@ class LocalStorage:
                     rated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     PRIMARY KEY (notebook_id, answer_id)
                 );
+                CREATE TABLE IF NOT EXISTS research_reports (
+                    id TEXT PRIMARY KEY,
+                    notebook_id TEXT NOT NULL REFERENCES notebooks(id) ON DELETE CASCADE,
+                    topic TEXT NOT NULL,
+                    depth TEXT NOT NULL DEFAULT 'standard',
+                    executive_summary TEXT NOT NULL,
+                    report_markdown TEXT NOT NULL,
+                    steps_json TEXT NOT NULL,
+                    citations_json TEXT NOT NULL,
+                    gaps_json TEXT NOT NULL,
+                    web_sources_added INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_research_reports_nb ON research_reports(notebook_id);
                 CREATE INDEX IF NOT EXISTS idx_feedback_context
                     ON retrieval_feedback(notebook_id, category, strategy);
             """)
@@ -615,3 +630,80 @@ class LocalStorage:
     def delete_study(self, notebook_id, deck_id):
         with self._get_connection() as conn, conn:
             conn.execute("DELETE FROM study_sets WHERE notebook_id=? AND id=?", (notebook_id, deck_id))
+
+    # Deep Research Dossiers
+    def save_research_report(self, report: ResearchReport) -> ResearchReport:
+        report_id = report.id or str(uuid.uuid4())[:8]
+        now = datetime.utcnow().isoformat()
+        with self._get_connection() as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO research_reports
+                   (id, notebook_id, topic, depth, executive_summary, report_markdown,
+                    steps_json, citations_json, gaps_json, web_sources_added, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    report_id,
+                    report.notebook_id,
+                    report.topic,
+                    report.depth,
+                    report.executive_summary,
+                    report.report_markdown,
+                    json.dumps([s.model_dump() for s in report.steps]),
+                    json.dumps([c.model_dump() for c in report.citations]),
+                    json.dumps(list(report.gaps)),
+                    int(report.web_sources_added),
+                    now,
+                ),
+            )
+            conn.commit()
+        return ResearchReport(
+            id=report_id,
+            notebook_id=report.notebook_id,
+            topic=report.topic,
+            depth=report.depth,
+            executive_summary=report.executive_summary,
+            report_markdown=report.report_markdown,
+            steps=report.steps,
+            citations=report.citations,
+            gaps=report.gaps,
+            web_sources_added=report.web_sources_added,
+            created_at=datetime.fromisoformat(now),
+        )
+
+    def list_research_reports(self, notebook_id: str) -> List[ResearchReport]:
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM research_reports WHERE notebook_id = ? ORDER BY created_at DESC",
+                (notebook_id,),
+            ).fetchall()
+        return [self._row_to_research_report(row) for row in rows]
+
+    def get_research_report(self, report_id: str) -> Optional[ResearchReport]:
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM research_reports WHERE id = ?",
+                (report_id,),
+            ).fetchone()
+        return self._row_to_research_report(row) if row else None
+
+    def delete_research_report(self, report_id: str) -> bool:
+        with self._get_connection() as conn:
+            cursor = conn.execute("DELETE FROM research_reports WHERE id = ?", (report_id,))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    @staticmethod
+    def _row_to_research_report(row: sqlite3.Row) -> ResearchReport:
+        return ResearchReport(
+            id=row["id"],
+            notebook_id=row["notebook_id"],
+            topic=row["topic"],
+            depth=row["depth"],
+            executive_summary=row["executive_summary"],
+            report_markdown=row["report_markdown"],
+            steps=[ResearchStep(**item) for item in json.loads(row["steps_json"])],
+            citations=[Citation(**item) for item in json.loads(row["citations_json"])],
+            gaps=json.loads(row["gaps_json"]),
+            web_sources_added=int(row["web_sources_added"]),
+            created_at=datetime.fromisoformat(row["created_at"]),
+        )

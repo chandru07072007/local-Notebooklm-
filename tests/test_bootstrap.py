@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 from local_notebook import config as app_config
 from local_notebook.local.bootstrap import (
+    RECOMMENDED_MODELS,
     SetupReport,
     _choose_docker_port,
     _stream_command,
@@ -11,11 +12,13 @@ from local_notebook.local.bootstrap import (
     classify_ollama_models,
     find_docker_executable,
     find_ollama_executable,
+    get_recommended_models,
     inspect_environment,
     install_ollama_windows,
     model_matches,
     pick_best_system_models,
     recommended_local_model,
+    resolve_installed_model,
     run_auto_setup,
 )
 from local_notebook.local.engine import LocalEngine
@@ -128,26 +131,34 @@ def test_seed_sample_notebook_and_setup_dialog():
         assert len(sources) == 1
         assert "Quantum" in sources[0].title
 
-        app = LocalNotebookDesktop()
-        try:
-            dlg = _SetupDialog(
-                parent=app,
-                colors=app.COLORS,
-                db_path=db_path,
-                initial_report=inspect_environment(db_path=db_path),
-                on_complete=lambda: None,
-                on_seed_sample=lambda: None,
-            )
-            dlg.update_idletasks()
-            assert dlg._details_visible is False
-            dlg._toggle_details()
-            assert dlg._details_visible is True
-            term_content = dlg.terminal_text.get("1.0", "end")
-            assert str(db_path) in term_content
-            assert "nomic-embed-text" in term_content
-            dlg.destroy()
-        finally:
-            app.destroy()
+        with (
+            patch.object(LocalNotebookDesktop, "_run_startup_check_async", lambda self: None),
+            patch.object(LocalNotebookDesktop, "_refresh_status_async", lambda self: None),
+            patch.object(_SetupDialog, "_refresh_async", lambda self: None),
+        ):
+            from local_notebook.hybrid import HybridClient
+            client = HybridClient()
+            client.local = engine
+            app = LocalNotebookDesktop(client=client)
+            try:
+                dlg = _SetupDialog(
+                    parent=app,
+                    colors=app.COLORS,
+                    db_path=db_path,
+                    initial_report=inspect_environment(db_path=db_path),
+                    on_complete=lambda: None,
+                    on_seed_sample=lambda: None,
+                )
+                dlg.update_idletasks()
+                assert dlg._details_visible is False
+                dlg._toggle_details()
+                assert dlg._details_visible is True
+                term_content = dlg.terminal_text.get("1.0", "end")
+                assert str(db_path) in term_content
+                assert "nomic-embed-text" in term_content
+                dlg.destroy()
+            finally:
+                app.destroy()
 
 
 def test_recommended_model_and_settings_roundtrip():
@@ -230,22 +241,177 @@ def test_setup_wizard_shows_4_steps_and_detected_models():
             embed_ready=True,
             reused_existing_llm=True,
         )
-        app = LocalNotebookDesktop()
-        try:
-            dlg = _SetupDialog(
-                parent=app,
-                colors=app.COLORS,
-                db_path=db_path,
-                initial_report=fake_report,
-                on_complete=lambda: None,
-                on_seed_sample=lambda: None,
+        with (
+            patch.object(LocalNotebookDesktop, "_run_startup_check_async", lambda self: None),
+            patch.object(LocalNotebookDesktop, "_refresh_status_async", lambda self: None),
+            patch.object(_SetupDialog, "_refresh_async", lambda self: None),
+        ):
+            from local_notebook.hybrid import HybridClient
+            client = HybridClient()
+            client.local = LocalEngine(db_path)
+            app = LocalNotebookDesktop(client=client)
+            try:
+                dlg = _SetupDialog(
+                    parent=app,
+                    colors=app.COLORS,
+                    db_path=db_path,
+                    initial_report=fake_report,
+                    on_complete=lambda: None,
+                    on_seed_sample=lambda: None,
+                )
+                dlg.update_idletasks()
+                assert len(dlg.step_badges) == 4
+                assert "Found 1 AI model(s)" in dlg.detected_banner.cget("text")
+                assert any("llama3.2:latest" in v for v in dlg.model_combo.cget("values"))
+                assert dlg._ready_to_finish is True
+                assert "Start App" in dlg.install_btn.cget("text")
+                dlg.destroy()
+            finally:
+                app.destroy()
+
+
+def test_recommended_models_catalog_and_case_insensitive_hf_matching():
+    catalog = get_recommended_models()
+    tags = [m.ollama_tag for m in catalog]
+    assert tags == [
+        "qwen3.5:4b",
+        "hf.co/prism-ml/Ternary-Bonsai-2-2B-gguf",
+        "hf.co/prism-ml/Ternary-Bonsai-2-4B-gguf",
+        "hf.co/prism-ml/Ternary-Bonsai-2-9B-gguf",
+        "ministral-3:3b",
+        "gemma3:4b-it-qat",
+    ]
+    assert len(RECOMMENDED_MODELS) == 6
+
+    available = ["hf.co/prism-ml/ternary-bonsai-2-2b-gguf:latest", "nomic-embed-text:latest"]
+    assert model_matches(available, "hf.co/prism-ml/Ternary-Bonsai-2-2B-gguf") is True
+    assert resolve_installed_model(available, "hf.co/prism-ml/Ternary-Bonsai-2-2B-gguf") == (
+        "hf.co/prism-ml/ternary-bonsai-2-2b-gguf:latest"
+    )
+
+
+def test_setup_downloads_recommended_and_selects_after_download():
+    orig_llm = app_config.get_local_model()
+    orig_embed = app_config.get_embedding_model()
+    try:
+        app_config.set_local_model(app_config.LIGHT_LOCAL_MODEL)
+        app_config.set_embedding_model("nomic-embed-text")
+        installed_state = ["llama3.2:latest", "nomic-embed-text:latest"]
+
+        def fake_query_models(*_args, **_kwargs):
+            return list(installed_state)
+
+        def fake_pull(model_name, **_kwargs):
+            installed_state.append(f"{model_name}:latest" if ":" not in model_name else model_name)
+            return True
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "post_pull.db"
+            with (
+                patch("local_notebook.local.bootstrap.find_ollama_executable", return_value="C:\\Ollama\\ollama.exe"),
+                patch("local_notebook.local.bootstrap.query_ollama_models", side_effect=fake_query_models),
+                patch("local_notebook.local.bootstrap.pull_ollama_model", side_effect=fake_pull),
+                patch("local_notebook.local.bootstrap.save_user_settings") as save_mock,
+            ):
+                report = run_auto_setup(
+                    db_path=db_path,
+                    runtime_mode="native",
+                    llm_model="qwen3.5:4b",
+                    extra_llm_models=["hf.co/prism-ml/Ternary-Bonsai-2-2B-gguf"],
+                    selected_llm_model="qwen3.5:4b",
+                    adopt_existing_models=True,
+                    auto_pull_models=True,
+                )
+
+            assert report.all_ready is True
+            assert report.has_multiple_llms is True
+            assert report.llm_model == "qwen3.5:4b:latest" or report.llm_model == "qwen3.5:4b"
+            assert app_config.get_local_model() == report.llm_model
+            assert report.reused_existing_llm is False
+            saved_payload = save_mock.call_args[0][0]
+            assert saved_payload["llm_model"] == report.llm_model
+    finally:
+        app_config.set_local_model(orig_llm)
+        app_config.set_embedding_model(orig_embed)
+
+
+def test_setup_dialog_zero_models_shows_6_recommended_and_handles_multi_model():
+    orig_llm = app_config.get_local_model()
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "dlg_rec.db"
+            empty_report = SetupReport(
+                runtime_mode="native",
+                db_ready=True,
+                db_path=str(db_path),
+                ollama_installed=True,
+                ollama_running=True,
+                available_models=["nomic-embed-text:latest"],
+                detected_llms=[],
+                detected_embeds=["nomic-embed-text:latest"],
+                llm_model="qwen3.5:4b",
+                embed_model="nomic-embed-text:latest",
+                llm_ready=False,
+                embed_ready=True,
             )
-            dlg.update_idletasks()
-            assert len(dlg.step_badges) == 4
-            assert "Found 1 AI model(s)" in dlg.detected_banner.cget("text")
-            assert any("llama3.2:latest" in v for v in dlg.model_combo.cget("values"))
-            assert dlg._ready_to_finish is True
-            assert "Start App" in dlg.install_btn.cget("text")
-            dlg.destroy()
-        finally:
-            app.destroy()
+            with (
+                patch.object(LocalNotebookDesktop, "_run_startup_check_async", lambda self: None),
+                patch.object(LocalNotebookDesktop, "_refresh_status_async", lambda self: None),
+                patch.object(_SetupDialog, "_refresh_async", lambda self: None),
+            ):
+                from local_notebook.hybrid import HybridClient
+                client = HybridClient()
+                client.local = LocalEngine(db_path)
+                app = LocalNotebookDesktop(client=client)
+                try:
+                    with patch("local_notebook.desktop.load_user_settings", return_value={}):
+                        dlg = _SetupDialog(
+                            parent=app,
+                            colors=app.COLORS,
+                            db_path=db_path,
+                            initial_report=empty_report,
+                            on_complete=lambda: None,
+                            on_seed_sample=lambda: None,
+                        )
+                    dlg.update_idletasks()
+                    assert len(dlg._download_vars) == 6
+                    assert dlg._recommended_visible is True
+                    values = list(dlg.model_combo.cget("values"))
+                    assert any("Qwen3.5 4B Vision" in v for v in values)
+                    assert any("Bonsai 2 2B 1.58-bit" in v for v in values)
+                    assert any("Ministral 3 3B Vision" in v for v in values)
+                    assert any("Gemma 3 4B Vision" in v for v in values)
+
+                    multi_report = SetupReport(
+                        runtime_mode="native",
+                        db_ready=True,
+                        db_path=str(db_path),
+                        ollama_installed=True,
+                        ollama_running=True,
+                        available_models=["llama3.2:latest", "qwen3.5:4b", "nomic-embed-text:latest"],
+                        detected_llms=["llama3.2:latest", "qwen3.5:4b"],
+                        detected_embeds=["nomic-embed-text:latest"],
+                        llm_model="qwen3.5:4b",
+                        embed_model="nomic-embed-text:latest",
+                        llm_ready=True,
+                        embed_ready=True,
+                    )
+                    dlg._finish_install(multi_report)
+                    assert dlg.model_var.get() == "qwen3.5:4b"
+                    assert "2 models installed" in dlg.status_label.cget("text")
+                    assert dlg.model_label.cget("text") == "Active AI Model:"
+
+                    app._apply_status({
+                        "runtime_mode": "native",
+                        "llm_ready": True,
+                        "embed_ready": True,
+                        "llm_model": "qwen3.5:4b",
+                        "detected_llms": ["llama3.2:latest", "qwen3.5:4b"],
+                    })
+                    assert list(app.active_model_combo.cget("values")) == ["llama3.2:latest", "qwen3.5:4b"]
+                    assert app.active_model_var.get() == "qwen3.5:4b"
+                    dlg.destroy()
+                finally:
+                    app.destroy()
+    finally:
+        app_config.set_local_model(orig_llm)

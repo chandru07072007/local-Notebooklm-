@@ -13,7 +13,7 @@ Invoke via installed entry point `local-notebook` or module execution `python -m
 | Command | Options | Behavior |
 |---|---|---|
 | `status` | — | Checks SQLite integrity, Ollama API reachability, GPU VRAM, installed models, and Google session state |
-| `setup` | — | Runs idempotent 4-step provisioning (`run_auto_setup`): verifies DB, starts/installs runtime, adopts existing models or pulls defaults |
+| `setup` | `--model, -m` (repeatable)<br>`--yes, -y` | Runs idempotent 4-step provisioning (`run_auto_setup`): reuses any existing model first, recommends the 6 starter models if none are installed, selects the downloaded model, and confirms active model if 2+ exist |
 | `login` | `--cookie-string, -s`<br>`--file, -f`<br>`--browser, -b` | Imports Google session cookies from header string, JSON file, or interactive Playwright Chromium session |
 
 ### Notebooks & Sources
@@ -139,7 +139,7 @@ Configuration resolves in strict order: **Environment variable > `~/.local_noteb
 | `LOCAL_NOTEBOOK_DIR` | `~/.local_notebook` | Data directory (`local_notebook.db`, `podcasts/`, `slides/`, `settings.json`, `rpc_overrides.json`, `google_session.json`) |
 | `LOCAL_NOTEBOOK_RUNTIME` | `native` | Engine runtime mode (`native` or `docker`) |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama REST endpoint |
-| `LOCAL_NOTEBOOK_MODEL` | `qwen2.5:7b` | Active chat/generation model (`LIGHT_LOCAL_MODEL`: `qwen2.5:3b`) |
+| `LOCAL_NOTEBOOK_MODEL` | `qwen3.5:4b` | Active chat/generation model (`LIGHT_LOCAL_MODEL`: `hf.co/prism-ml/Ternary-Bonsai-2-2B-gguf`) |
 | `LOCAL_NOTEBOOK_EMBEDDING_MODEL` | `nomic-embed-text` | Active vector embedding model |
 | `LOCAL_NOTEBOOK_DOCKER_CONTAINER` | `local-notebook-ollama` | Managed Docker container name |
 | `LOCAL_NOTEBOOK_DOCKER_IMAGE` | `ollama/ollama:latest` | Managed Docker container image |

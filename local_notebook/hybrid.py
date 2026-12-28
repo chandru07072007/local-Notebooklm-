@@ -1,7 +1,7 @@
 """Hybrid client unifying local and Google backends, with synchronization bridge."""
 from pathlib import Path
-from typing import List, Optional, Literal, Union, Dict, Any, Callable
-from local_notebook.models import Notebook, Source, Answer, ChatTurn, Podcast, SlideDeck, StoryboardAngle, StudioNote
+from typing import List, Optional, Literal, Union, Dict, Any, Callable, Sequence
+from local_notebook.models import Notebook, Source, Answer, ChatTurn, Podcast, SlideDeck, StoryboardAngle, StudioNote, ResearchReport
 from local_notebook.local.engine import LocalEngine
 from local_notebook.google.client import GoogleNotebookLMClient
 from local_notebook.google.auth import GoogleAuthManager
@@ -190,6 +190,41 @@ class HybridClient:
 
     def delete_studio_note(self, note_id: str) -> bool:
         return self.local.delete_studio_note(note_id)
+
+    def run_deep_research(
+        self,
+        notebook_id: str,
+        topic: str,
+        depth: str = "standard",
+        allow_web: bool = False,
+        seed_urls: Optional[Sequence[str]] = None,
+        on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> ResearchReport:
+        """Executes multi-hop Deep Research over notebook sources and optional web URLs."""
+        return self.local.run_deep_research(
+            notebook_id=notebook_id,
+            topic=topic,
+            depth=depth,
+            allow_web=allow_web,
+            seed_urls=seed_urls,
+            on_event=on_event,
+        )
+
+    def list_research_reports(self, notebook_id: str) -> List[ResearchReport]:
+        return self.local.list_research_reports(notebook_id)
+
+    def delete_research_report(self, report_id: str) -> bool:
+        return self.local.delete_research_report(report_id)
+
+    def export_research_report_markdown(
+        self, report: ResearchReport, output_path: Optional[Path] = None
+    ) -> Path:
+        return self.local.export_research_report_markdown(report, output_path=output_path)
+
+    def export_research_report_pdf(
+        self, report: ResearchReport, output_path: Optional[Path] = None
+    ) -> Path:
+        return self.local.export_research_report_pdf(report, output_path=output_path)
 
     def sync_to_local(self, google_notebook_id: str) -> Notebook:
         """Copies metadata and creates a local mirror of a Google Notebook."""

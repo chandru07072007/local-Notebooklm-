@@ -46,7 +46,7 @@ Deep architectural specifications:
 |---|---|---|
 | **Ingestion & Chunking** | `pypdf`, paragraph-aware HTML extractor, Markdown/text chunker (`CHUNK_SIZE=600`, `CHUNK_OVERLAP=100`) | Word-aligned chunks with monotonic character offsets and page numbers |
 | **Hybrid Retrieval** | `VectorStore` + `LlamaIndexRetriever` (`TextNode` / `NodeWithScore`) blending Ollama `nomic-embed-text` (`0.65`) and scikit-learn TF-IDF (`0.35`) | SQLite-persisted embeddings (`chunk_embeddings`) with cosine gate (`MIN_DENSE_MATCH=0.60`) |
-| **Grounded Q&A** | `GroundedRAG` streaming `/api/chat` (`qwen2.5:7b` default, `qwen2.5:3b` low-VRAM tier) with multi-turn query rewriting | Markdown responses with verified `[1]`, `[1, 2]` citation tokens mapped to source excerpts |
+| **Grounded Q&A** | `GroundedRAG` streaming `/api/chat` (`qwen3.5:4b` GPU default, `hf.co/prism-ml/Ternary-Bonsai-2-2B-gguf` CPU default) with multi-turn query rewriting | Markdown responses with verified `[1]`, `[1, 2]` citation tokens mapped to source excerpts |
 | **AI Studio & Exports** | 3-angle storyboard critique, 10 locked `BrandTheme` masters, borderless vector diagrams, and OOXML validation (`SlideDeckGenerator.validate_pptx`) | Editable 16:9 `.pptx`, presentation `.pdf`, standalone `.html`, `.md`, and Study Guide / Briefing / FAQ `.pdf` (`reportlab`) |
 | **Audio Overview** | 2-host conversational script synthesis (`VOICE_HOST_1` / `VOICE_HOST_2`) via `edge-tts` | `.mp3` saved under `~/.local_notebook/podcasts` |
 | **Desktop Workspace** | Native Tkinter workbench (`desktop.py`) with GFM Markdown + Pygments syntax highlighting, live indexing progress, and collapsible RAG traces | Standalone executable (`LocalNotebook.exe`) & Windows installer (`LocalNotebookSetup-0.3.1.exe`) |
@@ -85,11 +85,11 @@ pip install ".[packaging]"
 
    ```bash
    ollama serve
-   ollama pull qwen2.5:7b
+   ollama pull qwen3.5:4b
    ollama pull nomic-embed-text
    ```
 
-   If an existing Ollama installation already holds compatible chat or embedding models (e.g., `llama3.2:latest`, `qwen2.5:3b`, `nomic-embed-text`), `local-notebook setup` or the Desktop System Setup wizard detects and reuses them automatically.
+   If an existing Ollama installation already holds compatible chat or embedding models, `local-notebook setup` or the Desktop System Setup wizard detects and reuses them automatically (0 MB download). If none are installed, Setup recommends `qwen3.5:4b`, `hf.co/prism-ml/Ternary-Bonsai-2-2B-gguf`, `hf.co/prism-ml/Ternary-Bonsai-2-4B-gguf`, `hf.co/prism-ml/Ternary-Bonsai-2-9B-gguf`, `ministral-3:3b`, and `gemma3:4b-it-qat`, automatically selects the downloaded model, and exposes a model switcher whenever 2 or more chat models are installed.
 
 2. **Containerized Ollama (`LOCAL_NOTEBOOK_RUNTIME=docker`)**:
 
@@ -186,7 +186,7 @@ Environment variables override persisted values in `~/.local_notebook/settings.j
 | `LOCAL_NOTEBOOK_DIR` | `~/.local_notebook` | Base directory for SQLite DB, podcasts, slides, and settings |
 | `LOCAL_NOTEBOOK_RUNTIME` | `native` | AI engine host mode: `native` or `docker` |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama REST API endpoint |
-| `LOCAL_NOTEBOOK_MODEL` | `qwen2.5:7b` | Primary generation model (`LIGHT_LOCAL_MODEL`: `qwen2.5:3b`) |
+| `LOCAL_NOTEBOOK_MODEL` | `qwen3.5:4b` | Primary generation model (`LIGHT_LOCAL_MODEL`: `hf.co/prism-ml/Ternary-Bonsai-2-2B-gguf`) |
 | `LOCAL_NOTEBOOK_EMBEDDING_MODEL` | `nomic-embed-text` | Embedding model for vector persistence |
 | `LOCAL_NOTEBOOK_DENSE_WEIGHT` | `0.65` | Dense cosine similarity fusion weight (`LOCAL_NOTEBOOK_SPARSE_WEIGHT`: `0.35`) |
 | `LOCAL_NOTEBOOK_MIN_DENSE_MATCH` | `0.60` | Cosine floor preventing false positives on ungrounded queries |

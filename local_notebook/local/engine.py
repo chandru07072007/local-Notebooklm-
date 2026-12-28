@@ -1,13 +1,13 @@
 """Local Engine Facade coordinating storage, parsers, RAG, and Audio Overview."""
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 from local_notebook import config as app_config
 from local_notebook.config import (
     CHUNK_SIZE,
     CHUNK_OVERLAP,
     SAMPLES_DIR,
 )
-from local_notebook.models import Notebook, Source, Answer, ChatTurn, Podcast, SlideDeck, StoryboardAngle, StudioNote
+from local_notebook.models import Notebook, Source, Answer, ChatTurn, Podcast, SlideDeck, StoryboardAngle, StudioNote, ResearchReport
 from local_notebook.local.bootstrap import inspect_environment
 from local_notebook.local.storage import LocalStorage
 from local_notebook.local.study import StudyService
@@ -17,6 +17,7 @@ from local_notebook.local.rag import GroundedRAG
 from local_notebook.local.audio_overview import AudioOverviewGenerator
 from local_notebook.local.slide_deck import SlideDeckGenerator
 from local_notebook.local.studio import StudioNoteGenerator
+from local_notebook.local.deep_research import DeepResearchAgent
 
 
 class LocalEngine:
@@ -28,6 +29,7 @@ class LocalEngine:
         self.podcast_generator = AudioOverviewGenerator()
         self.slide_generator = SlideDeckGenerator()
         self.studio_generator = StudioNoteGenerator()
+        self.deep_research_agent = DeepResearchAgent(self.rag)
 
     def create_notebook(self, title: str, description: str = "") -> Notebook:
         return self.storage.create_notebook(title, description, backend="local")
@@ -366,3 +368,50 @@ class LocalEngine:
 
     def delete_studio_note(self, note_id: str) -> bool:
         return self.storage.delete_studio_note(note_id)
+
+    def run_deep_research(
+        self,
+        notebook_id: str,
+        topic: str,
+        depth: str = "standard",
+        allow_web: bool = False,
+        seed_urls: Optional[Sequence[str]] = None,
+        on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> ResearchReport:
+        notebook = self.storage.get_notebook(notebook_id)
+        if not notebook:
+            raise ValueError(f"Notebook with ID '{notebook_id}' does not exist.")
+        sources = self.storage.list_sources(notebook_id)
+        chunks = self.storage.get_chunks_for_notebook(notebook_id)
+        report = self.deep_research_agent.run_research(
+            notebook_id=notebook_id,
+            topic=topic,
+            sources=sources,
+            chunks=chunks,
+            depth=depth,
+            allow_web=allow_web,
+            seed_urls=seed_urls,
+            ingest_url_fn=lambda url: self.add_source(notebook_id, url),
+            reload_corpus_fn=lambda: (
+                self.storage.list_sources(notebook_id),
+                self.storage.get_chunks_for_notebook(notebook_id),
+            ),
+            on_event=on_event,
+        )
+        return self.storage.save_research_report(report)
+
+    def list_research_reports(self, notebook_id: str) -> List[ResearchReport]:
+        return self.storage.list_research_reports(notebook_id)
+
+    def delete_research_report(self, report_id: str) -> bool:
+        return self.storage.delete_research_report(report_id)
+
+    def export_research_report_markdown(
+        self, report: ResearchReport, output_path: Optional[Path] = None
+    ) -> Path:
+        return self.deep_research_agent.export_markdown(report, output_path=output_path)
+
+    def export_research_report_pdf(
+        self, report: ResearchReport, output_path: Optional[Path] = None
+    ) -> Path:
+        return self.deep_research_agent.export_pdf(report, output_path=output_path)

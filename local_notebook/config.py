@@ -58,8 +58,11 @@ def set_ollama_base_url(url: str) -> None:
     OLLAMA_BASE_URL = url.rstrip("/")
 
 
-DEFAULT_LOCAL_MODEL = os.getenv("LOCAL_NOTEBOOK_MODEL", "qwen2.5:7b")
-LIGHT_LOCAL_MODEL = os.getenv("LOCAL_NOTEBOOK_LIGHT_MODEL", "qwen2.5:3b")
+DEFAULT_LOCAL_MODEL = os.getenv("LOCAL_NOTEBOOK_MODEL", "qwen3.5:4b")
+LIGHT_LOCAL_MODEL = os.getenv(
+    "LOCAL_NOTEBOOK_LIGHT_MODEL",
+    "hf.co/prism-ml/Ternary-Bonsai-2-2B-gguf",
+)
 
 
 def load_user_settings(path: Path = SETTINGS_PATH) -> Dict[str, Any]:
@@ -138,3 +141,9 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "") if not LOCAL_ONLY else ""
 # Local TTS Voice Defaults (Edge-TTS)
 VOICE_HOST_1 = os.getenv("VOICE_HOST_1", "en-US-GuyNeural")       # Analytical / Deep-diver
 VOICE_HOST_2 = os.getenv("VOICE_HOST_2", "en-US-JennyNeural")     # Dynamic / Conversational
+
+# Deep Research Agent Defaults
+DEEP_RESEARCH_DEFAULT_DEPTH = os.getenv("LOCAL_NOTEBOOK_RESEARCH_DEPTH", "standard")
+DEEP_RESEARCH_MAX_CHUNKS = int(os.getenv("LOCAL_NOTEBOOK_RESEARCH_MAX_CHUNKS", "18"))
+DEEP_RESEARCH_ALLOW_WEB = os.getenv("LOCAL_NOTEBOOK_RESEARCH_WEB", "0").lower() in ("1", "true", "yes")
+DEEP_RESEARCH_TIMEOUT = float(os.getenv("LOCAL_NOTEBOOK_DEEP_RESEARCH_TIMEOUT", str(OLLAMA_TIMEOUT)))

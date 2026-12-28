@@ -2,13 +2,20 @@
 import sys
 import typer
 import click
-from typing import Optional
+from typing import List, Optional
 from rich.console import Console
 from rich.table import Table
 from rich.panel import Panel
 from rich.markdown import Markdown
+from local_notebook import config as app_config
 from local_notebook.hybrid import HybridClient
-from local_notebook.local.bootstrap import run_auto_setup
+from local_notebook.local.bootstrap import (
+    get_recommended_models,
+    inspect_environment,
+    recommended_local_model,
+    resolve_installed_model,
+    run_auto_setup,
+)
 from local_notebook.models import ChatTurn
 from local_notebook.google.auth import GoogleAuthManager
 from local_notebook.config import DB_PATH, SESSION_PATH
@@ -51,8 +58,21 @@ def status():
 
 
 @app.command("setup")
-def setup():
-    """Checks and automatically installs SQLite DB, Ollama runtime, and AI models."""
+def setup(
+    models: Optional[List[str]] = typer.Option(
+        None,
+        "--model",
+        "-m",
+        help="Model tag(s) to download and select (repeatable or comma-separated).",
+    ),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        "-y",
+        help="Skip interactive prompts and use automatic model selection.",
+    ),
+):
+    """Checks existing models, recommends starter models if none exist, and sets up local AI."""
     def _on_progress(event: dict) -> None:
         log_msg = event.get("log")
         if not log_msg:
@@ -61,7 +81,97 @@ def setup():
         color = {"cmd": "cyan", "ok": "green", "warn": "yellow", "err": "red"}.get(level, "white")
         console.print(f"[{color}]{log_msg}[/{color}]")
 
-    report = run_auto_setup(on_progress=_on_progress)
+    requested_models: List[str] = []
+    for raw in models or []:
+        for part in raw.split(","):
+            cleaned = part.strip()
+            if cleaned and cleaned not in requested_models:
+                requested_models.append(cleaned)
+
+    interactive = (not yes) and sys.stdin.isatty()
+    pre_report = inspect_environment(adopt_existing_models=True)
+    if not requested_models:
+        if pre_report.detected_llms:
+            console.print(
+                f"[green]Detected installed AI model(s): {', '.join(pre_report.detected_llms)} "
+                f"— using '{pre_report.llm_model}' (0 MB download).[/green]"
+            )
+        else:
+            rec_models = get_recommended_models()
+            rec_default, rec_reason = recommended_local_model()
+            table = Table(title="Recommended Local Models (None Installed)", border_style="cyan")
+            table.add_column("#", style="bold cyan", justify="right", no_wrap=True)
+            table.add_column("Model", style="bold", no_wrap=True)
+            table.add_column("Provider", no_wrap=True)
+            table.add_column("Specs (Ctx · Size · Speed · License)")
+            table.add_column("Tag", style="green", overflow="fold")
+
+            default_idx = 1
+            for idx, item in enumerate(rec_models, start=1):
+                if item.ollama_tag.lower() == rec_default.lower():
+                    default_idx = idx
+                table.add_row(
+                    str(idx),
+                    item.name,
+                    item.provider,
+                    f"{item.context_window} · {item.size_label} · {item.speed_label} · {item.license_name}",
+                    item.ollama_tag,
+                )
+            console.print(table)
+            console.print(f"[cyan]Recommended for this PC: {rec_reason}[/cyan]")
+
+            if interactive:
+                raw_choice = typer.prompt(
+                    "Select model number(s) to download (comma-separated)",
+                    default=str(default_idx),
+                )
+                for token in raw_choice.split(","):
+                    tok = token.strip()
+                    if tok.isdigit() and 1 <= int(tok) <= len(rec_models):
+                        tag = rec_models[int(tok) - 1].ollama_tag
+                        if tag not in requested_models:
+                            requested_models.append(tag)
+                    elif tok and tok not in requested_models:
+                        requested_models.append(tok)
+            if not requested_models:
+                requested_models = [rec_default]
+
+    primary_llm = requested_models[0] if requested_models else None
+    extra_llms = requested_models[1:] if len(requested_models) > 1 else None
+    report = run_auto_setup(
+        llm_model=primary_llm,
+        extra_llm_models=extra_llms,
+        selected_llm_model=primary_llm,
+        adopt_existing_models=not bool(requested_models),
+        on_progress=_on_progress,
+    )
+
+    if report.has_multiple_llms:
+        console.print(
+            f"[cyan]Installed AI models ({len(report.detected_llms)}): "
+            f"{', '.join(report.detected_llms)}[/cyan]"
+        )
+        console.print(f"[green]Active selected model: {report.llm_model}[/green]")
+        if interactive:
+            default_pick = 1
+            for idx, name in enumerate(report.detected_llms, start=1):
+                if name.lower() == report.llm_model.lower():
+                    default_pick = idx
+                console.print(f"  {idx}. {name}")
+            choice = typer.prompt("Confirm active model number", default=str(default_pick)).strip()
+            if choice.isdigit() and 1 <= int(choice) <= len(report.detected_llms):
+                chosen = report.detected_llms[int(choice) - 1]
+                resolved = resolve_installed_model(report.detected_llms, chosen) or chosen
+                app_config.set_local_model(resolved)
+                app_config.save_user_settings({
+                    "llm_model": resolved,
+                    "embed_model": report.embed_model,
+                    "runtime_mode": report.runtime_mode,
+                    "offline_lite": False,
+                    "setup_completed": True,
+                })
+                console.print(f"[green]Active model set to: {resolved}[/green]")
+
     if not report.all_ready:
         raise typer.Exit(code=1)
 
@@ -429,6 +539,57 @@ def study_guide(
             console.print(f"[green][OK] Saved PDF to:[/green] [bold]{saved_pdf}[/bold]")
     except Exception as e:
         console.print(f"[red]Error generating studio note: {e}[/red]")
+
+
+@app.command("deep-research")
+def deep_research(
+    notebook_id: str = typer.Argument(..., help="Notebook ID to investigate"),
+    topic: str = typer.Argument(..., help="Research topic or complex objective"),
+    depth: str = typer.Option("standard", "--depth", "-d", help="Research depth: quick, standard, or deep"),
+    allow_web: bool = typer.Option(False, "--web", help="Enable optional Web Discovery + ingestion"),
+    urls: Optional[List[str]] = typer.Option(None, "--url", "-u", help="Optional seed web URL(s) to ingest"),
+    pdf_out: Optional[str] = typer.Option(None, "--pdf", help="Export Deep Research dossier to PDF"),
+    md_out: Optional[str] = typer.Option(None, "--md", help="Export Deep Research dossier to Markdown"),
+):
+    """Runs iterative multi-hop Deep Research over notebook sources and optional web URLs."""
+    try:
+        def _on_event(ev: dict) -> None:
+            if ev.get("type") == "step" and ev.get("status") == "done":
+                console.print(f"  [green][OK][/green] {ev.get('detail', '')}")
+
+        console.print(f"[cyan]Running Deep Research ({depth}) on notebook '{notebook_id}'...[/cyan]")
+        with console.status("[cyan]Planning sub-questions and gathering grounded evidence...[/cyan]"):
+            report = client.run_deep_research(
+                notebook_id=notebook_id,
+                topic=topic,
+                depth=depth,
+                allow_web=allow_web,
+                seed_urls=urls,
+                on_event=_on_event,
+            )
+
+        console.print()
+        console.print(Panel(Markdown(report.report_markdown), title=f"Deep Research: {report.topic}", border_style="magenta"))
+        if report.citations:
+            console.print("\n[bold cyan]Verified Citations:[/bold cyan]")
+            for cite in report.citations:
+                page = f" (Page {cite.page_number})" if cite.page_number else ""
+                console.print(f"  [yellow][{cite.number}][/yellow] {cite.source_title}{page}: [dim]{cite.snippet}[/dim]")
+        if report.gaps:
+            console.print("\n[bold yellow]Detected Evidence Gaps:[/bold yellow]")
+            for gap in report.gaps:
+                console.print(f"  - {gap}")
+
+        if md_out:
+            from pathlib import Path
+            saved_md = client.export_research_report_markdown(report, output_path=Path(md_out))
+            console.print(f"[green][OK] Saved Markdown dossier to:[/green] [bold]{saved_md}[/bold]")
+        if pdf_out:
+            from pathlib import Path
+            saved_pdf = client.export_research_report_pdf(report, output_path=Path(pdf_out))
+            console.print(f"[green][OK] Saved PDF dossier to:[/green] [bold]{saved_pdf}[/bold]")
+    except Exception as e:
+        console.print(f"[red]Error running deep research: {e}[/red]")
 
 
 @app.command("sync")
